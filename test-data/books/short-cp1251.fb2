@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description><title-info><genre>other</genre><author><first-name>Тест</first-name><last-name>FB2Player</last-name></author><book-title>Книга Windows-1251</book-title><lang>ru</lang></title-info></description>
+<body><section id="chapter-1"><title><p>Первая глава</p></title><p>Начало книги. API, PDF, UI/UX, GPS, Wi-Fi, B2B, 4K. Регистр: IT и it; NATO и Nato.</p><p>Отдельные буквы в русском тексте: H, V, W, X, Y, Z. Внутри токена: A1 и word.</p><p>Русская фраза, затем good morning and unexpected words, затем снова русский текст.</p><p>Дата 21.12.2026, числа 12 и 3,5, цена 150 рублей, 25 процентов. Тире — и многоточие…</p><p>Неразрывный пробел, амперсанд &amp;, угловые скобки &lt; &gt;, кавычки «книга».</p>
+<section id="nested"><title><p>Вложенный раздел</p></title><p>Порядок: начало, середина, конец.</p></section></section>
+<section id="chapter-2"><title><p>Вторая глава</p></title><p>Это вторая глава. Примечание<a l:href="#note1" type="note">1</a>.</p></section></body>
+<body name="notes"><section id="note1"><title><p>1</p></title><p>Тестовая сноска.</p></section></body>
+</FictionBook>

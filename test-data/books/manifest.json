@@ -1,0 +1,42 @@
+[
+  {
+    "name": "broken.fb2",
+    "bytes": 40,
+    "intentionally_invalid": true
+  },
+  {
+    "name": "broken.zip",
+    "bytes": 26,
+    "intentionally_invalid": true
+  },
+  {
+    "name": "long-utf8.fb2",
+    "bytes": 1755331,
+    "intentionally_invalid": false
+  },
+  {
+    "name": "multiple.zip",
+    "bytes": 2051,
+    "intentionally_invalid": false
+  },
+  {
+    "name": "no-books.zip",
+    "bytes": 130,
+    "intentionally_invalid": false
+  },
+  {
+    "name": "short-cp1251.fb2",
+    "bytes": 1248,
+    "intentionally_invalid": false
+  },
+  {
+    "name": "short-utf8.fb2",
+    "bytes": 1574,
+    "intentionally_invalid": false
+  },
+  {
+    "name": "single.fb2.zip",
+    "bytes": 972,
+    "intentionally_invalid": false
+  }
+]

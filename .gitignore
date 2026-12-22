@@ -1,0 +1,33 @@
+# Local / IDE / Build
+.setup/
+.idea/
+.vscode/
+.gradle/
+.kotlin/
+**/build/
+artifacts/
+local.properties
+*.log
+*.jks
+*.keystore
+__pycache__/
+*.pyc
+
+# Intermediate documentation & prompts
+step_*.md
+steps_*.md
+*_prompt.md
+manual_check_*.md
+*_validation.md
+silero_android_*.md
+preparation.md
+
+# Prototypes & experiments
+prototypes/
+
+# Large model weights (download / generate locally)
+ru-runtime/src/main/assets/**/*.ptl
+ru-runtime/src/main/assets/**/*.bin
+
+# Personal / third-party books
+test-data/real-books/

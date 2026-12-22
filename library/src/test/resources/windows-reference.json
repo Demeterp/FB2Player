@@ -1,0 +1,8 @@
+{
+  "speech_abbreviations.py": "cf7726a34d0b2ca2e4ec96aa9af3ecf0ddbdd454a2fdf4fb0bbbd9105224df65",
+  "speech_languages.py": "48d90fe7631df31f476bad6e18b1ff90bcc1c3201c5361207668e278c100991b",
+  "dictionary_entries": 210,
+  "golden_cases": 220,
+  "note": "DE is routed to EN in the first Android version; numeric-only paragraphs retained by Android.",
+  "android_golden_overrides": "2026-12-21: user confirmed corrected current dictionary; WiFi (trailing space), MAC, FPS and mixed vectors updated; historic Windows SHA values retained, no Windows edits."
+}
