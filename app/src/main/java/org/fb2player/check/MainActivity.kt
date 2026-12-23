@@ -1,19 +1,26 @@
-﻿package org.fb2player.check
+package org.fb2player.check
 
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.media3.common.Player
 import androidx.media3.session.*
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import org.fb2player.check.accent.AccentOptions
+import org.fb2player.check.accent.BookAccent
 import org.fb2player.check.audio.PlaybackService
 import org.fb2player.library.*
 import java.util.concurrent.Executors
@@ -49,13 +56,46 @@ class MainActivity : ComponentActivity() {
     private var russianCatalogMessage by mutableStateOf<String?>(null)
     private var selectedVoices by mutableStateOf<Map<String, String?>>(emptyMap())
     private var fontOffset by mutableIntStateOf(0)
+    private var accentDialogVisible by mutableStateOf(false)
+    private var accentOptions by mutableStateOf(AccentOptions())
+    private var accentProgress by mutableStateOf<AccentProgressState?>(null)
+    private var accentIn: Uri? = null
+    @Volatile private var accentCancelled = false
     private var loadGeneration = 0
+    private val accentOutLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { out ->
+        val src = accentIn
+        accentIn = null
+        when {
+            out == null -> src?.let { releaseRead(it) }
+            src == null -> {
+                runCatching { DocumentsContract.deleteDocument(contentResolver, out) }
+                english = false
+                message = "Выбранная книга потерялась, пока открывался выбор файла. Выберите её ещё раз"
+            }
+            else -> runAccentBook(src, out)
+        }
+    }
+    private val accentInLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            accentIn = uri
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val base = displayName(uri).replace(bookExtRe, "").ifBlank { "book" }
+            accentOutLauncher.launch("$base (ударения).fb2.zip")
+        }
+    }
     private val statusTick = object : Runnable {
         override fun run() { refreshStatus(); handler.postDelayed(this, 500) }
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         fontOffset = preferences.getInt("fontOffset", 0).coerceIn(-9, 19)
+        accentOptions = AccentOptions(
+            plusSign = preferences.getBoolean("accent_book_plus", false),
+            hardE = preferences.getBoolean("accent_book_hard_e", false),
+            expandAbbr = preferences.getBoolean("accent_book_abbr", true),
+            homographsOnly = preferences.getBoolean("accent_book_homo_only", false)
+        )
+        accentIn = state?.getString("accent_in")?.let(Uri::parse)
         window.statusBarColor = android.graphics.Color.rgb(14, 12, 11)
         window.navigationBarColor = android.graphics.Color.rgb(14, 12, 11)
         setContent {
@@ -80,6 +120,18 @@ class MainActivity : ComponentActivity() {
                     fontOffset = (fontOffset + delta).coerceIn(-9, 19)
                     preferences.edit().putInt("fontOffset", fontOffset).apply()
                 },
+                accentOptions = accentOptions,
+                accentDialogVisible = accentDialogVisible,
+                accentProgress = accentProgress,
+                onAccentOpen = { accentDialogVisible = true },
+                onAccentDismiss = { accentDialogVisible = false },
+                onAccentOptions = { accentOptions = it; saveAccentOptions(it) },
+                onAccentPick = {
+                    saveAccentOptions(accentOptions)
+                    accentDialogVisible = false
+                    accentInLauncher.launch(arrayOf("*/*"))
+                },
+                onAccentCancel = { accentCancelled = true },
                 onRetry = { selectedId?.let { command(PlaybackService.OPEN, Bundle().apply { putString("book", it); putInt("offset", offset); putBoolean("force", true) }) } })
         }
         refreshLibrary()
@@ -213,6 +265,79 @@ class MainActivity : ComponentActivity() {
         val entry = try { library.importBook(staged, key) } finally { staged.close(); pending = null }
         runOnUiThread { if (!isDestroyed) { busy = false; refreshLibrary(); showBook(entry.id) } }
     } }
-    override fun onSaveInstanceState(outState: Bundle) { outState.putString("book", selectedId); super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("book", selectedId)
+        accentIn?.let { outState.putString("accent_in", it.toString()) }
+        super.onSaveInstanceState(outState)
+    }
+    private fun saveAccentOptions(o: AccentOptions) {
+        preferences.edit()
+            .putBoolean("accent_book_plus", o.plusSign)
+            .putBoolean("accent_book_hard_e", o.hardE)
+            .putBoolean("accent_book_abbr", o.expandAbbr)
+            .putBoolean("accent_book_homo_only", o.homographsOnly)
+            .apply()
+    }
+    private fun releaseRead(uri: Uri) = runCatching {
+        contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    private fun displayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: "book"
+    private fun runAccentBook(src: Uri, out: Uri) {
+        val options = accentOptions
+        val baseTitle = displayName(src).replace(bookExtRe, "").ifBlank { "book" }
+        val entryName = "${displayName(out).removeSuffix(".zip").ifBlank { "$baseTitle (ударения).fb2" }}"
+        accentCancelled = false
+        accentProgress = AccentProgressState(loading = true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Thread {
+            var ok = false
+            val result = try {
+                val bytes = contentResolver.openInputStream(src)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Не удалось открыть исходный файл")
+                var shownAt = 0L
+                var shownPct = -1
+                val done = BookAccent.make(applicationContext, bytes, baseTitle, options) { i, n ->
+                    val pct = if (n == 0) 100 else i * 100 / n
+                    val now = System.currentTimeMillis()
+                    if (pct != shownPct || now - shownAt >= 400) {
+                        shownPct = pct
+                        shownAt = now
+                        runOnUiThread {
+                            if (!isDestroyed) accentProgress = AccentProgressState(loading = false, done = i, total = n, percent = pct)
+                        }
+                    }
+                    !accentCancelled
+                }
+                if (done == null) {
+                    "Прервано, файл не сохранён"
+                } else {
+                    contentResolver.openOutputStream(out, "w")?.use { stream ->
+                        BookAccent.writeFb2Zip(done, entryName, stream)
+                    } ?: throw IllegalStateException("Не удалось записать файл")
+                    ok = true
+                    "Книга с ударениями сохранена (fb2.zip)"
+                }
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            if (!ok) runCatching { DocumentsContract.deleteDocument(contentResolver, out) }
+            releaseRead(src)
+            runOnUiThread {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (!isDestroyed) {
+                    accentProgress = null
+                    english = false
+                    message = result
+                }
+            }
+        }.start()
+    }
     override fun onDestroy() { handler.removeCallbacks(statusTick); controllerFuture?.let { MediaController.releaseFuture(it) }; worker.execute { pending?.close() }; worker.shutdown(); super.onDestroy() }
+    private companion object {
+        val bookExtRe = Regex("\\.(fb2\\.zip|fb2|epub|txt|zip)$", RegexOption.IGNORE_CASE)
+    }
 }

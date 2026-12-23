@@ -115,7 +115,10 @@ class ReaderUiTest {
             val replacement = source().text.toString()
             assertNotEquals(initial, replacement)
             val fullSource = "$first\n$next"
-            assertTrue(replacement.startsWith(fullSource.substring(cursor.intValue).take(30)))
+            val normalizedReplacement = replacement.replace("-\n", "").replace('\n', ' ')
+            val expected = fullSource.substring(cursor.intValue).trimStart().take(30)
+            assertTrue("Expected prefix='$expected' but got='${normalizedReplacement.take(40)}' (cursor=${cursor.intValue}, initialLen=${initial.length})",
+                normalizedReplacement.startsWith(expected))
             assertTrue(replacement.length > 50)
             Thread.sleep(200)
             capture("window-after")
@@ -140,6 +143,41 @@ class ReaderUiTest {
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             Thread.sleep(350)
             assertEquals("Hardware Back keeps the library action", 2, homes)
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun hyphenationRendersLongRussianWords() {
+        instrumentation.uiAutomation.executeShellCommand("input keyevent 224").let {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { stream -> stream.readBytes() }
+        }
+        val text = "В книге встречаются длинные слова: достопримечательность, высококвалифицированный специалист, " +
+            "электропромышленность, человеконенавистнический, сельскохозяйственный, самосовершенствование, " +
+            "неудовлетворительный, интернационализация, железнодорожный и рентгеноэлектрокардиографический. " +
+            "Система переносов должна разбивать длинные слова там, где в конце строки остаётся слишком много пустого места."
+        val doc = BookDocument(
+            BookMetadata("Проверка переносов", listOf("Тест"), "ru"),
+            listOf(Chapter("ch1", null, "Глава 1", 0, text.length)),
+            listOf(Paragraph("ch1", 0, text))
+        )
+        val activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as MainActivity
+        try {
+            main {
+                activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                activity.setContent {
+                    ReaderUi(
+                        emptyList(), emptyMap(), "hyph-test", doc, 0, 15, 900000, false, true, true, false,
+                        1f, null, emptyList(), null, false,
+                        onOpen = {}, onBook = {}, onLibrary = {}, onPlay = {}, onNavigate = { _, _, _ -> },
+                        onSheet = {}, onDismiss = {}, onTimer = {}, onSpeed = {},
+                        onBookmark = {}, onPlace = {}, onDelete = {}, onInstall = {}, onClearMessage = {}, onRetry = {}
+                    )
+                }
+            }
+            awaitNode { it.viewIdResourceName == "reader-source" && it.text?.toString()?.contains("досто") == true }
+            Thread.sleep(400)
+            capture("hyphenation-check")
         } finally { main { activity.finish() } }
     }
 }

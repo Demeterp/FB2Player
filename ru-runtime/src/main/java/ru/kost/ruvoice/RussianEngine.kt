@@ -48,15 +48,17 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
         d
     }
     // TextPreparation already owns dictionary, language and Latin letter handling.
+    // class_letter stays enabled so "класс С" / "категории В" use Silero letter names.
     private val rules = Rules().let { initial ->
-        listOf("abbrev", "spell_cyr", "spell_lat", "class_letter", "letter_digit", "latin", "homoglyphs", "ssml", "focus")
+        listOf("abbrev", "spell_cyr", "spell_lat", "letter_digit", "latin", "homoglyphs", "ssml", "focus")
             .fold(initial) { r, key -> r.with(key, false) }
     }
     fun synthesize(text: String, voice: RussianVoice = RussianVoice.KSENIYA, cancelled: () -> Boolean): FloatArray {
         fun checkCancelled() { if (cancelled()) throw CancellationException() }
         checkCancelled()
         val d = data
-        val prepared = Layers.RU.prepare(text, d.allowed, rules)
+        val expanded = SingleRussianLetters.expand(text)
+        val prepared = Layers.RU.prepare(expanded, d.allowed, rules)
         val stress = Stress(d, this, rules = rules)
         val (accented, _) = stress.modelEnd(stress.apply(prepared, text))
         val spoken = stress.clusterOnset(stress.stretchShort(accented))
@@ -108,6 +110,27 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
             IValue.from(Tensor.fromBlob(starts, longArrayOf(ids.size.toLong()))),
             IValue.from(Tensor.fromBlob(ends, longArrayOf(ids.size.toLong())))).toTensor().dataAsFloatArray
         return FloatArray(ids.size) { (1.0 / (1.0 + exp(-out[it].toDouble()))).toFloat() }
+    }
+    /** Loads only the stress dictionary and BERT/accentor models (skips 85 MB ru56 TTS weights). */
+    fun ensureStress() {
+        data
+        module("silero/accentor.ptl")
+        module("silero/homo.ptl")
+    }
+    /** True when the word is resolved by context in Russian homograph dictionaries. */
+    fun isHomograph(word: String): Boolean {
+        val d = data
+        val e = word.replace('ё', 'е')
+        return listOf(word, e).any { it in d.homodict || it in d.gram || it in d.phrases }
+    }
+    /** Splits a paragraph into sentences and returns Stress output for each segment (with '+' before stressed vowels). */
+    fun accentSegments(text: String, accentRules: Rules): List<String> {
+        val d = data
+        val stress = Stress(d, this, rules = accentRules, layer = Layers.RU)
+        return Splitter.sentences(text, accentRules, layer = Layers.RU).map { seg ->
+            val prepared = Layers.RU.prepare(seg, d.allowed, accentRules)
+            stress.apply(prepared, seg)
+        }
     }
     override fun close() { modules.values.forEach { it.destroy() }; modules.clear() }
 }

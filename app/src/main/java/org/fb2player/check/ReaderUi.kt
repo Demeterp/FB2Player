@@ -49,7 +49,15 @@ fun ReaderUi(
     fontOffset: Int = 0, onFontChange: (Int) -> Unit = {},
     voices: List<org.fb2player.check.audio.GoogleVoices.Choice> = emptyList(), voiceLoading: Boolean = false,
     selectedVoices: Map<String, String?> = emptyMap(), onVoice: (String, String?) -> Unit = { _, _ -> },
-    russianVoices: List<org.fb2player.check.audio.SystemRussianVoices.Choice> = emptyList(), russianCatalogMessage: String? = null
+    russianVoices: List<org.fb2player.check.audio.SystemRussianVoices.Choice> = emptyList(), russianCatalogMessage: String? = null,
+    accentOptions: org.fb2player.check.accent.AccentOptions = org.fb2player.check.accent.AccentOptions(),
+    accentDialogVisible: Boolean = false,
+    accentProgress: AccentProgressState? = null,
+    onAccentOpen: () -> Unit = {},
+    onAccentDismiss: () -> Unit = {},
+    onAccentOptions: (org.fb2player.check.accent.AccentOptions) -> Unit = {},
+    onAccentPick: () -> Unit = {},
+    onAccentCancel: () -> Unit = {}
 ) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Amber, onPrimary = Night, background = Night,
         onBackground = Cream, surface = Panel, onSurface = Cream, secondary = Muted)) {
@@ -62,6 +70,7 @@ fun ReaderUi(
                         item { Action("Открыть файл", { onOpen(null) }, Modifier.fillMaxWidth(), primary = true, icon = ReaderSymbols.File, enabled = !busy) }
                         item { Action("Downloads", { onOpen("Downloads") }, Modifier.fillMaxWidth(), icon = ReaderSymbols.Folder, enabled = !busy) }
                         item { Action("Downloads / Telegram", { onOpen("Telegram") }, Modifier.fillMaxWidth(), icon = ReaderSymbols.Folder, enabled = !busy) }
+                        item { Action("Книга с ударениями", onAccentOpen, Modifier.fillMaxWidth(), icon = ReaderSymbols.Accent, enabled = !busy && accentProgress == null) }
                         if (entries.isEmpty()) item { Text("FB2 или ZIP · выберите файл в системном проводнике", color = Muted, fontSize = 14.sp) }
                         if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         item { Text("Недавние", Modifier.padding(top = 16.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold) }
@@ -73,6 +82,11 @@ fun ReaderUi(
                                     Column(Modifier.padding(start = 16.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(entry.metadata.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                                         Text(entry.metadata.authors.joinToString(), color = Muted, fontSize = 17.sp)
+                                        val fileName = entry.sourceName.substringAfterLast('/').substringAfterLast('\\').trim()
+                                        if (fileName.isNotEmpty()) {
+                                            Text(fileName, color = Muted, fontSize = 14.sp, maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        }
                                         val length = lengths[entry.id] ?: 0
                                         if (length > 0) {
                                             val progress = (entry.position.sourceOffset.toFloat() / length).coerceIn(0f, 1f)
@@ -97,7 +111,14 @@ fun ReaderUi(
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val controlLimit = maxHeight * .65f
                         Column(Modifier.fillMaxSize()) {
-                            ReadingText(document, at, chapter?.title ?: "Текст книги", Modifier.weight(1f).fillMaxWidth(), fontOffset)
+                            ReadingText(
+                                document,
+                                at,
+                                chapter?.title ?: "Текст книги",
+                                Modifier.weight(1f).fillMaxWidth(),
+                                fontOffset,
+                                onPage = { target -> if (prepared) onNavigate("offset", 0, target) }
+                            )
                             // Controls stay below the source viewport. Only on very short screens
                             // can this bounded control area scroll, leaving space for the text.
                             Column(Modifier.fillMaxWidth().heightIn(max = controlLimit).verticalScroll(rememberScrollState())) {
@@ -247,6 +268,36 @@ fun ReaderUi(
                 }
             }
         }
+        if (accentDialogVisible) {
+            AccentBookDialog(
+                options = accentOptions,
+                onOptions = onAccentOptions,
+                onDismiss = onAccentDismiss,
+                onPickFile = onAccentPick
+            )
+        }
+        if (accentProgress != null) {
+            AlertDialog(
+                onDismissRequest = {},
+                containerColor = Panel,
+                title = { Text("Книга с ударениями") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (accentProgress.loading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Amber, trackColor = Color(0xFF50473F))
+                            Text("Загружаются модели ударений, до полуминуты…", color = Muted)
+                        } else {
+                            val fraction = if (accentProgress.total > 0) (accentProgress.done.toFloat() / accentProgress.total).coerceIn(0f, 1f) else 0f
+                            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = Amber, trackColor = Color(0xFF50473F))
+                            Text("${accentProgress.percent} % (абзац ${accentProgress.done} из ${accentProgress.total})", color = Cream)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onAccentCancel) { Text("Отмена", color = Amber) }
+                }
+            )
+        }
         if (message != null) AlertDialog(onDismissRequest = onClearMessage, title = { Text(if (english) "Английский голос" else "Сообщение") },
             text = { Text(message, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { if (english) onInstall(); onClearMessage() }) { Text(if (english) "Установить EN-голос" else "Закрыть") } },
@@ -309,4 +360,101 @@ private object ReaderSymbols {
     val Pause = symbol("Pause", "M6,3 L10,3 L10,21 L6,21 Z M14,3 L18,3 L18,21 L14,21 Z")
     val Speed = symbol("Speed", "M3,20 A10,10 0,1 1,21 20 L19,19 A8,8 0,1 0,5 19 Z M11,13 L19,6 L14,16 Q11,19 10,16 Q9,14 11,13 Z")
     val Moon = symbol("Moon", "M20,15 A9,9 0,0 1,9 3 A9,9 0,1 0,20 15 Z")
+    val Accent = symbol("Accent", "M12,3 L14.5,8 L12.5,8 L10.5,3 Z M7,20 L11,10 L13,10 L17,20 L15,20 L13.8,17 L10.2,17 L9,20 Z M10.9,15 L13.1,15 L12,12 Z")
+}
+
+data class AccentProgressState(val loading: Boolean = true, val done: Int = 0, val total: Int = 0, val percent: Int = 0)
+
+@Composable
+private fun AccentBookDialog(
+    options: org.fb2player.check.accent.AccentOptions,
+    onOptions: (org.fb2player.check.accent.AccentOptions) -> Unit,
+    onDismiss: () -> Unit,
+    onPickFile: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = { Text("Книга с ударениями") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(20.dp)) {
+                        Text("Отмена", color = Cream)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onPickFile,
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Night)
+                    ) {
+                        Text("Выбрать файл", fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                RadioOption("Знак над буквой (а́)", !options.plusSign) {
+                    onOptions(options.copy(plusSign = false))
+                }
+                RadioOption("Плюс перед гласной (+а)", options.plusSign) {
+                    onOptions(options.copy(plusSign = true))
+                }
+                CheckOption("Твёрдое «э» в заимствованиях (кафэ)", options.hardE) {
+                    onOptions(options.copy(hardE = it))
+                }
+                CheckOption("Раскрывать аббревиатуры (КП → Ка пэ)", options.expandAbbr) {
+                    onOptions(options.copy(expandAbbr = it))
+                }
+                CheckOption("Ударения только в омографах (за́мок, замо́к)", options.homographsOnly) {
+                    onOptions(options.copy(homographsOnly = it))
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color(0xFF50473F))
+                Text(
+                    "Для прослушивания в FB2Player книгу заранее размечать не нужно: ударения ставятся автоматически при чтении вслух, а в размеченной книге могут быть ошибки. Эта выгрузка — для сторонних программ.",
+                    color = Cream,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Книга (txt, fb2, fb2.zip, epub) обрабатывается тем же конвейером ударений, что и при чтении вслух. Результат всегда сохраняется в архив fb2.zip. У fb2 сохраняются вёрстка, сноски и обложка, txt и epub собираются в простой fb2 по абзацам.",
+                    color = Muted,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "В словах ставятся ударения, а написание остаётся книжным. В односложных словах знака нет. С галочкой «только в омографах» знак остаётся лишь там, где ударение зависит от смысла («за́мок» и «замо́к»); «ё» и раскрытые числа остаются везде.\n\nБольшая книга считается долго, экран на это время не гаснет, обработку можно прервать.",
+                    color = Muted,
+                    fontSize = 13.sp
+                )
+            }
+        },
+        confirmButton = {}
+    )
+}
+
+@Composable
+private fun RadioOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick, colors = RadioButtonDefaults.colors(selectedColor = Amber, unselectedColor = Muted))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Cream, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun CheckOption(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange, colors = CheckboxDefaults.colors(checkedColor = Amber, checkmarkColor = Night, uncheckedColor = Muted))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Cream, fontSize = 15.sp)
+    }
 }

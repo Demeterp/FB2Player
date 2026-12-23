@@ -99,7 +99,7 @@ class EnglishSynthesizer(private val context: Context, private val language: Str
 class RussianSynthesizer(context: Context, initialVoice: RussianVoice = RussianVoice.KSENIYA) : AudioSynthesizer {
     @Volatile var voice: RussianVoice = initialVoice
         private set
-    override val identity get() = "${voice.key}-v5_6_ru-24000-prep2-empty1"
+    override val identity get() = "${voice.key}-v5_6_ru-24000-prep2-empty1-letters1"
     private val engine = RussianEngine(context.applicationContext)
     @Volatile private var generation = 0
     override suspend fun synthesize(fragment: SpeechFragment, target: File) {

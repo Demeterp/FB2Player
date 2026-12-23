@@ -47,4 +47,25 @@ internal object ReaderTextWindow {
         bottomLineStart > start && offset >= bottomLineStart && offset > start -> offset
         else -> start
     }
+
+    /** Manual single-tap paging: move window back by one screen length without touching playback. */
+    fun previousStart(document: BookDocument, currentStart: Int, pageChars: Int): Int {
+        val raw = (currentStart - pageChars.coerceAtLeast(1)).coerceIn(0, document.textLength)
+        return alignToCodePoint(document, raw)
+    }
+
+    /** Manual single-tap paging: move window forward by one screen length without touching playback. */
+    fun forwardStart(document: BookDocument, currentStart: Int, pageChars: Int): Int {
+        val raw = (currentStart + pageChars.coerceAtLeast(1)).coerceIn(0, document.textLength)
+        return alignToCodePoint(document, raw)
+    }
+
+    private fun alignToCodePoint(document: BookDocument, requested: Int): Int {
+        val at = requested.coerceIn(0, document.textLength)
+        if (document.paragraphs.isEmpty()) return 0
+        val paragraph = document.paragraphs[paragraphIndex(document, at)]
+        var local = (at - paragraph.start).coerceIn(0, paragraph.text.length)
+        if (local < paragraph.text.length && paragraph.text[local].isLowSurrogate() && local > 0 && paragraph.text[local - 1].isHighSurrogate()) local--
+        return paragraph.start + local
+    }
 }
