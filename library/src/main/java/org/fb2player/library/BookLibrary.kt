@@ -122,6 +122,17 @@ class BookLibrary(private val directory: File, private val limits: ImportLimits 
         return document to pos
     }
 
+    @Synchronized fun removeBook(id: String) {
+        valid(id)
+        if (cached?.first == id) cached = null
+        listOf("$id.fb2", "$id.properties", "$id.places").forEach { name ->
+            File(books, name).takeIf { it.exists() }?.delete()
+        }
+        books.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("$id.") && it.extension == "tmp" }
+            .forEach { it.delete() }
+    }
+
     @Synchronized fun savePosition(position: ReadingPosition) {
         val document = load(position.bookId)
         require(position.sourceOffset in 0..document.textLength)

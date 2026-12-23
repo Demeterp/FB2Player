@@ -102,6 +102,13 @@ class LibraryTest {
             reopened.removePlace(entry.id, bookmark.id)
             assertTrue(BookLibrary(dir).places(entry.id).isEmpty())
             assertEquals(200, BookLibrary(dir).places(entry.id, true).size)
+            File(dir, "books/${entry.id}.1234.tmp").writeText("tmp")
+            reopened.removeBook(entry.id)
+            assertTrue(BookLibrary(dir).list().isEmpty())
+            assertFalse(File(dir, "books/${entry.id}.fb2").exists())
+            assertFalse(File(dir, "books/${entry.id}.properties").exists())
+            assertFalse(File(dir, "books/${entry.id}.places").exists())
+            assertFalse(File(dir, "books/${entry.id}.1234.tmp").exists())
             val synthetic = BookDocument(BookMetadata("", emptyList(), ""), listOf(
                 Chapter("a", null, "A", 0, 2004), Chapter("b", "a", "B", 1000, 2004), Chapter("empty", null, "", 2004, 2004)),
                 listOf(Paragraph("a", 0, "a".repeat(900) + "😀" + "b".repeat(1102))))

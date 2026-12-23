@@ -15,11 +15,9 @@ $out = Join-Path $projectRoot "artifacts\release\$version"
 $staging = Join-Path $projectRoot '.setup'
 $signer = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0\apksigner.bat'
 $aligner = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0\zipalign.exe'
-$debugKey = Join-Path $env:ANDROID_USER_HOME 'debug.keystore'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 if (-not $BuildOnly) {
     if (-not (Test-Path -LiteralPath $Keystore)) { throw "Release keystore not found: $Keystore (no key is generated)" }
-    if (-not (Test-Path -LiteralPath $debugKey)) { throw 'Existing debug keystore is required for the compatible APK; no replacement is generated.' }
     if (-not $env:FB2_RELEASE_STORE_PASSWORD -or -not $env:FB2_RELEASE_KEY_PASSWORD) {
         throw 'Set FB2_RELEASE_STORE_PASSWORD and FB2_RELEASE_KEY_PASSWORD in this process environment. Do not put secrets in project files.'
     }
@@ -50,23 +48,10 @@ function Sign-Apk([string]$Source, [string]$Target, [string]$Store, [string]$Ali
 
 $universal = Join-Path $out "FB2Player-$version-release-universal.apk"
 $arm64 = Join-Path $out "FB2Player-$version-release-arm64.apk"
-$compatible = Join-Path $out "FB2Player-$version-release-debug-compatible.apk"
 $releaseCert = Sign-Apk "$staging\release-universal-unsigned.apk" $universal $Keystore $KeyAlias 'FB2_RELEASE_STORE_PASSWORD' 'FB2_RELEASE_KEY_PASSWORD'
 $armCert = Sign-Apk "$staging\release-arm64-unsigned.apk" $arm64 $Keystore $KeyAlias 'FB2_RELEASE_STORE_PASSWORD' 'FB2_RELEASE_KEY_PASSWORD'
 if ($releaseCert -ne $armCert) { throw 'Release APK certificates differ' }
-try {
-    # Standard Android debug credentials; the key file must already exist.
-    $env:FB2_DEBUG_SIGN_PASSWORD = 'android'
-    $debugCert = Sign-Apk "$staging\release-universal-unsigned.apk" $compatible $debugKey 'androiddebugkey' 'FB2_DEBUG_SIGN_PASSWORD' 'FB2_DEBUG_SIGN_PASSWORD'
-} finally { Remove-Item Env:FB2_DEBUG_SIGN_PASSWORD -ErrorAction SilentlyContinue }
-$oldApk = Join-Path $projectRoot 'app\build\outputs\apk\debug\app-debug.apk'
-if (Test-Path -LiteralPath $oldApk) {
-    $oldCert = & $signer verify --print-certs $oldApk
-    if ($LASTEXITCODE -ne 0) { throw 'Could not verify previous debug APK' }
-    $oldDigest = ($oldCert | Select-String '^Signer #1 certificate SHA-256 digest:').ToString().Split(':')[-1].Trim()
-    if ($oldDigest -ne $debugCert) { throw 'Compatible APK does not match the previous debug APK certificate. Do not install.' }
-}
-@($universal, $arm64, $compatible) | ForEach-Object {
+@($universal, $arm64) | ForEach-Object {
     $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($_))"
 } | Set-Content -Encoding ASCII (Join-Path $out 'SHA256SUMS.txt')
@@ -82,5 +67,4 @@ if (Test-Path -LiteralPath "$projectRoot\system_tts_validation.md") {
 }
 Write-Host "Release artifacts verified: $out"
 Write-Host "Release certificate SHA-256: $releaseCert"
-Write-Host "Debug-compatible certificate SHA-256: $debugCert"
 Write-Host 'No installation, data deletion, new keys or publishing performed.'

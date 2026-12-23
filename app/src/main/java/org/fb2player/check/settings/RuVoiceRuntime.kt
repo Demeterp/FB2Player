@@ -1,5 +1,6 @@
 package org.fb2player.check.settings
 
+import ru.kost.ruvoice.RussianEngine
 import ru.kost.ruvoice.text.Layers
 import ru.kost.ruvoice.text.Replacements
 import ru.kost.ruvoice.text.Rules
@@ -33,25 +34,36 @@ object RuVoiceRuntime {
 
     /**
      * Подготовка текста для внешнего системного TTS (Android TextToSpeech):
-     * применяет переносы, замены и подстановки ударений из userDict,
-     * конвертируя `+а` в комбинируемый акут `а\u0301`.
+     * при `fullPipeline = true` и переданном `engine` прогоняет весь конвейер
+     * (`dehyphen`/`soft_break`, замены, нормализацию чисел/единиц, словарь и модели ударений),
+     * иначе — облегчённый путь (переносы, замены, userDict).
+     * При `convertStress = true` конвертирует `+а` в комбинируемый акут `а\u0301`.
      */
     fun prepareForExternal(
         text: String,
         rules: Rules,
         replacements: Replacements?,
         userDict: Map<String, String>? = null,
-        convertStress: Boolean = true
+        convertStress: Boolean = true,
+        engine: RussianEngine? = null,
+        fullPipeline: Boolean = true
     ): String {
-        var s = applyBreaks(text, rules)
-        if (replacements != null) s = replacements.apply(s)
-        s = s.replace(skipTag, "").replace(pauseTagRe, ", ")
-        if (!userDict.isNullOrEmpty()) {
-            s = cyrWordRe.replace(s) { m ->
-                val raw = m.value
-                val v = userDict[raw.lowercase()] ?: return@replace raw
-                applyCase(v, raw)
+        val s = if (fullPipeline && engine != null) {
+            engine.ensureStress()
+            val segments = engine.accentSegments(text, rules, userDict.orEmpty(), replacements)
+            segments.joinToString(" ").replace(skipTag, "").replace(pauseTagRe, ", ")
+        } else {
+            var cur = applyBreaks(text, rules)
+            if (replacements != null) cur = replacements.apply(cur)
+            cur = cur.replace(skipTag, "").replace(pauseTagRe, ", ")
+            if (!userDict.isNullOrEmpty()) {
+                cur = cyrWordRe.replace(cur) { m ->
+                    val raw = m.value
+                    val v = userDict[raw.lowercase()] ?: return@replace raw
+                    applyCase(v, raw)
+                }
             }
+            cur
         }
         return (if (convertStress) plusToAcute(s) else s).trim()
     }

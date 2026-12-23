@@ -65,6 +65,9 @@ class RuVoicePrefs(private val context: Context) {
     )
 
     // Аудит имён
+    var externalTtsFullPipeline: Boolean
+        get() = prefs.getBoolean("external_tts_full_pipeline", true)
+        set(v) = prefs.edit().putBoolean("external_tts_full_pipeline", v).apply()
     var auditNames: Boolean
         get() = prefs.getBoolean("audit_names", false)
         set(v) = prefs.edit().putBoolean("audit_names", v).apply()
@@ -150,6 +153,7 @@ class RuVoicePrefs(private val context: Context) {
         append(";pc=").append(commaPauseMs)
         append(";pd=").append(dashPauseMs)
         append(";v=").append("%.2f".format(volume))
+        append(";ext=").append(if (externalTtsFullPipeline) 1 else 0)
         append(";d=").append(dictStamp())
     }.hashCode().toUInt().toString(16)
 
@@ -205,6 +209,7 @@ class RuVoicePrefs(private val context: Context) {
             "max_len" to maxLen,
             "focus_level" to focusLevel,
             "audit_names" to auditNames,
+            "external_tts_full_pipeline" to externalTtsFullPipeline,
             "audit_dict_names" to auditDict(Audit.Kind.NAMES),
             "audit_dict_replace" to auditReplaceDict
         )
@@ -240,6 +245,7 @@ class RuVoicePrefs(private val context: Context) {
         (prefsMap["max_len"] as? Number)?.let { maxLen = it.toInt().coerceIn(Rules.MAX_LEN_MIN, Rules.MAX_LEN_MAX) }
         (prefsMap["focus_level"] as? Number)?.let { focusLevel = it.toInt().coerceIn(Rules.FOCUS_MIN, Rules.FOCUS_MAX) }
         (prefsMap["audit_names"] as? Boolean)?.let { auditNames = it }
+        (prefsMap["external_tts_full_pipeline"] as? Boolean)?.let { externalTtsFullPipeline = it }
         (prefsMap["audit_dict_names"] as? String)?.let { setAuditDict(Audit.Kind.NAMES, it) }
         (prefsMap["audit_dict_replace"] as? String)?.let { auditReplaceDict = it }
         parsed.audit?.forEach { (k, body) ->

@@ -141,24 +141,33 @@ fun SettingsScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
-                0 -> SystemTab(
-                    bookOpen = bookOpen,
-                    fontOffset = fontOffset,
-                    onFontChange = onFontChange,
-                    onHome = { onClose(); onHome() },
-                    onAddBookmark = onAddBookmark,
-                    onBookmarks = onBookmarks,
-                    onHistory = onHistory,
-                    onRetry = { onRetry(); onClose() },
-                    onVoiceRu = onVoiceRu,
-                    onVoiceEn = onVoiceEn,
-                    onVoiceDe = onVoiceDe,
-                    onDownloadVoice = onDownloadVoice,
-                    onLicenses = onLicenses,
-                    selectedRuLabel = selectedRuLabel,
-                    selectedEnLabel = selectedEnLabel,
-                    selectedDeLabel = selectedDeLabel
-                )
+                0 -> {
+                    var extFull by remember { mutableStateOf(prefs.externalTtsFullPipeline) }
+                    SystemTab(
+                        bookOpen = bookOpen,
+                        fontOffset = fontOffset,
+                        onFontChange = onFontChange,
+                        onHome = { onClose(); onHome() },
+                        onAddBookmark = onAddBookmark,
+                        onBookmarks = onBookmarks,
+                        onHistory = onHistory,
+                        onRetry = { onRetry(); onClose() },
+                        onVoiceRu = onVoiceRu,
+                        onVoiceEn = onVoiceEn,
+                        onVoiceDe = onVoiceDe,
+                        onDownloadVoice = onDownloadVoice,
+                        onLicenses = onLicenses,
+                        selectedRuLabel = selectedRuLabel,
+                        selectedEnLabel = selectedEnLabel,
+                        selectedDeLabel = selectedDeLabel,
+                        externalTtsFullPipeline = extFull,
+                        onExternalTtsFullPipelineChange = {
+                            extFull = it
+                            prefs.externalTtsFullPipeline = it
+                            onSettingsChanged()
+                        }
+                    )
+                }
                 1 -> DictTab(
                     kind = Dicts.Kind.STRESS,
                     prefs = prefs,

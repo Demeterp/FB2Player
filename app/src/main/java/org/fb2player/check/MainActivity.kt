@@ -71,8 +71,6 @@ class MainActivity : ComponentActivity() {
     private var settingsVersion by mutableIntStateOf(0)
     private val ruVoicePrefs by lazy { RuVoicePrefs(applicationContext) }
     private val profiles by lazy { Profiles(applicationContext) }
-    private var previewTts: TextToSpeech? = null
-    private var previewTtsReady = false
     private var exportDictKind: Dicts.Kind? = null
     private var exportDictName: String? = null
     private var importDictKind: Dicts.Kind? = null
@@ -188,6 +186,7 @@ class MainActivity : ComponentActivity() {
             ReaderUi(entries, lengths, selectedId, document, offset, minutes, remaining, playing, prepared,
                 connected, busy, speed, sheet, places, message, english,
                 onOpen = { openPicker(it) }, onBook = { showBook(it) },
+                onRemoveBook = { removeBook(it) },
                 onLibrary = { selectedId = null; document = null; loadGeneration++; refreshLibrary() },
                 onPlay = { controller?.let { if (it.playWhenReady) it.pause() else it.play() } },
                 onNavigate = { kind, direction, at -> navigate(kind, direction, at) },
@@ -229,7 +228,7 @@ class MainActivity : ComponentActivity() {
                         val deLabel = selectedVoices["de"] ?: "Не выбран"
                         SettingsScreen(
                             initialTab = settingsTab,
-                            onClose = { settingsOpen = false },
+                            onClose = { settingsOpen = false; command(PlaybackService.PREVIEW_STOP, Bundle.EMPTY) },
                             prefs = ruVoicePrefs,
                             profiles = profiles,
                             bookOpen = selectedId != null,
@@ -373,6 +372,27 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { if (!isDestroyed && generation == loadGeneration) { document = doc; offset = saved.sourceOffset; sendBook(id, offset) } }
         }
     }
+    private fun removeBook(id: String) {
+        command(PlaybackService.DELETE_BOOK, Bundle().apply { putString("book", id) })
+        preferences.edit().apply {
+            if (preferences.getString("lastBook", null) == id) remove("lastBook")
+            remove("length.$id")
+        }.apply()
+        if (selectedId == id) {
+            selectedId = null
+            document = null
+            prepared = false
+            loadGeneration++
+        }
+        entries = entries.filterNot { it.id == id }
+        lengths = lengths - id
+        task {
+            library.removeBook(id)
+            val list = library.list()
+            val knownLengths = list.associate { it.id to preferences.getInt("length.${it.id}", 0) }
+            runOnUiThread { if (!isDestroyed) { entries = list; lengths = knownLengths } }
+        }
+    }
     private fun showSheet(value: String) {
         sheet = value
         if (value == "voice.ru") {
@@ -512,24 +532,12 @@ class MainActivity : ComponentActivity() {
     }
     private fun speakPreview(text: String) {
         if (text.isBlank()) return
-        val existing = previewTts
-        if (existing != null && previewTtsReady) {
-            existing.setPitch(ruVoicePrefs.pitch)
-            existing.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview")
+        if (!connected) {
+            english = false
+            message = "Плеер ещё подключается, попробуйте через секунду"
             return
         }
-        existing?.shutdown()
-        previewTtsReady = false
-        previewTts = TextToSpeech(applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                previewTts?.language = Locale("ru", "RU")
-                previewTts?.setPitch(ruVoicePrefs.pitch)
-                previewTtsReady = true
-                previewTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview")
-            } else {
-                runOnUiThread { if (!isDestroyed) { english = false; message = "Системный TTS недоступен для предпрослушивания" } }
-            }
-        }
+        command(PlaybackService.PREVIEW, Bundle().apply { putString("text", text) })
     }
     private fun runAnalyze(text: String) {
         task {
@@ -578,7 +586,7 @@ class MainActivity : ComponentActivity() {
             }
         }.start()
     }
-    override fun onDestroy() { previewTts?.shutdown(); previewTts = null; handler.removeCallbacks(statusTick); controllerFuture?.let { MediaController.releaseFuture(it) }; worker.execute { pending?.close() }; worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { handler.removeCallbacks(statusTick); controllerFuture?.let { MediaController.releaseFuture(it) }; worker.execute { pending?.close() }; worker.shutdown(); super.onDestroy() }
     private companion object {
         val bookExtRe = Regex("\\.(fb2\\.zip|fb2|epub|txt|zip)$", RegexOption.IGNORE_CASE)
     }

@@ -35,6 +35,9 @@ class PlaybackService : MediaSessionService() {
         const val TIMER = "org.fb2player.TIMER"
         const val VOICE = "org.fb2player.VOICE"
         const val RELOAD_SETTINGS = "org.fb2player.RELOAD_SETTINGS"
+        const val DELETE_BOOK = "org.fb2player.DELETE_BOOK"
+        const val PREVIEW = "org.fb2player.PREVIEW"
+        const val PREVIEW_STOP = "org.fb2player.PREVIEW_STOP"
         const val STATUS = "org.fb2player.STATUS"
         const val ERROR = "org.fb2player.ERROR"
     }
@@ -63,6 +66,10 @@ class PlaybackService : MediaSessionService() {
     private var initialSeek = true
     private var opening = false
     private var pruning = false
+    private var previewing = false
+    private var previewReturnBook: String? = null
+    private var previewReturnOffset = 0
+    private val previewDir by lazy { File(cacheDir, "preview").apply { mkdirs() } }
     private var error: String? = null
     private val queue = mutableListOf<Clip>()
     private val prefs by lazy { getSharedPreferences("playback", MODE_PRIVATE) }
@@ -89,6 +96,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
     private fun invalidateForSettings() {
+        if (previewing) return
         val id = bookId ?: return
         val at = currentPosition()?.sourceOffset ?: initialSource
         val playing = exo.playWhenReady
@@ -124,7 +132,7 @@ class PlaybackService : MediaSessionService() {
         val savedRussian = prefs.getString("voice.ru", null)
         russianSelection = savedRussian?.takeIf { RussianVoice.find(it) != null || SystemRussianVoice.parse(it) != null } ?: RussianVoice.KSENIYA.key
         ru = RussianSynthesizer(this, RussianVoice.saved(russianSelection), ruVoicePrefs)
-        systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) }
+        systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) { ru.russianEngine } }
         en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null), ruVoicePrefs = ruVoicePrefs)
         cache = AudioCache(File(cacheDir, "speech"))
         audioManager = getSystemService(AudioManager::class.java)
@@ -177,17 +185,45 @@ class PlaybackService : MediaSessionService() {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                     if (controller.uid != applicationInfo.uid) return MediaSession.ConnectionResult.reject()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand(OPEN, Bundle.EMPTY)).add(SessionCommand(NAVIGATE, Bundle.EMPTY)).add(SessionCommand(BOOKMARK, Bundle.EMPTY)).add(SessionCommand(STATUS, Bundle.EMPTY)).add(SessionCommand(TIMER, Bundle.EMPTY)).add(SessionCommand(VOICE, Bundle.EMPTY)).add(SessionCommand(RELOAD_SETTINGS, Bundle.EMPTY)).build()).build()
+                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand(OPEN, Bundle.EMPTY)).add(SessionCommand(NAVIGATE, Bundle.EMPTY)).add(SessionCommand(BOOKMARK, Bundle.EMPTY)).add(SessionCommand(STATUS, Bundle.EMPTY)).add(SessionCommand(TIMER, Bundle.EMPTY)).add(SessionCommand(VOICE, Bundle.EMPTY)).add(SessionCommand(RELOAD_SETTINGS, Bundle.EMPTY)).add(SessionCommand(DELETE_BOOK, Bundle.EMPTY)).add(SessionCommand(PREVIEW, Bundle.EMPTY)).add(SessionCommand(PREVIEW_STOP, Bundle.EMPTY)).build()).build()
                 }
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
                     when (command.customAction) {
+                        PREVIEW -> {
+                            val text = args.getString("text").orEmpty()
+                            if (text.isNotBlank()) startPreview(text)
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                        PREVIEW_STOP -> {
+                            exitPreview(restoreBook = true)
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                        DELETE_BOOK -> {
+                            val id = args.getString("book") ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                            if (previewReturnBook == id) previewReturnBook = null
+                            if (bookId == id) {
+                                generation++
+                                job?.cancel(); ru.cancel(); systemRu?.cancel(); en.cancel()
+                                opening = true; exo.pause(); exo.clearMediaItems(); opening = false
+                                queue.clear(); document = null; bookId = null; error = null
+                                fragments = emptyList(); fragmentIndex = 0
+                                initialSeek = true; initialSource = 0; pausedAt = null
+                                audioManager.abandonAudioFocusRequest(focus)
+                            }
+                            if (prefs.getString("book", null) == id) {
+                                prefs.edit().remove("book").remove("fragmentStart").remove("audioMs").remove("key").apply()
+                            }
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                         RELOAD_SETTINGS -> {
+                            if (previewing) exitPreview(restoreBook = true)
                             lastSettingsStamp = ruVoicePrefs.settingsStamp()
                             exo.setPlaybackParameters(PlaybackParameters(exo.playbackParameters.speed, ruVoicePrefs.pitch))
                             invalidateForSettings()
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         }
                         VOICE -> {
+                            if (previewing) exitPreview(restoreBook = true)
                             val language = args.getString("language")
                             if (language == "ru") {
                                 val key = args.getString("name") ?: RussianVoice.KSENIYA.key
@@ -202,7 +238,7 @@ class PlaybackService : MediaSessionService() {
                                     if (id != null) openBook(id, at, true, playing, false)
                                     systemRu?.close()
                                     russianSelection = key
-                                    systemRu = external?.let { SystemRussianSynthesizer(this@PlaybackService, it, ruVoicePrefs) }
+                                    systemRu = external?.let { SystemRussianSynthesizer(this@PlaybackService, it, ruVoicePrefs) { ru.russianEngine } }
                                     if (embedded != null) ru.selectVoice(embedded)
                                 }
                                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -235,13 +271,15 @@ class PlaybackService : MediaSessionService() {
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         }
                         STATUS -> return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply {
-                            putBoolean("prepared", document != null && !initialSeek && queue.isNotEmpty()); putInt("timerMinutes", sleepTimer.minutes); putLong("remainingMs", sleepTimer.remainingMs); putBoolean("expired", sleepTimer.expired)
-                            putString("book", bookId); putInt("offset", currentPosition()?.sourceOffset ?: initialSource)
+                            putBoolean("prepared", !previewing && document != null && !initialSeek && queue.isNotEmpty()); putInt("timerMinutes", sleepTimer.minutes); putLong("remainingMs", sleepTimer.remainingMs); putBoolean("expired", sleepTimer.expired)
+                            putString("book", if (previewing) previewReturnBook else bookId)
+                            putInt("offset", if (previewing) previewReturnOffset else (currentPosition()?.sourceOffset ?: initialSource))
                             putFloat("gain", exo.volume)
                             putString("voice.ru", russianSelection)
                             putString("voice.en", prefs.getString("voice.en", null)); putString("voice.de", prefs.getString("voice.de", null))
                         }))
                         BOOKMARK -> {
+                            if (previewing) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                             currentPosition()?.let { position -> scope.launch {
                                 try { withContext(storage) { library.addPlace(position, args.getString("label", "Закладка")) } }
                                 catch (e: Exception) { fail(e.message ?: "Ошибка закладки") }
@@ -249,6 +287,7 @@ class PlaybackService : MediaSessionService() {
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         }
                         NAVIGATE -> {
+                            if (previewing) exitPreview(restoreBook = false)
                             val doc = document ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
                             val source = currentPosition()?.sourceOffset ?: initialSource
                             val target = when (args.getString("kind")) {
@@ -261,6 +300,7 @@ class PlaybackService : MediaSessionService() {
                         }
                     }
                     if (command.customAction != OPEN) return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+                    if (previewing) exitPreview(restoreBook = false)
                     val id = args.getString("book") ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     openBook(id, args.getInt("offset", 0), args.getBoolean("force", false))
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -286,7 +326,7 @@ class PlaybackService : MediaSessionService() {
         if (error != null) {
             en.close(); en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null), ruVoicePrefs = ruVoicePrefs)
             systemRu?.close()
-            systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) }
+            systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) { ru.russianEngine } }
         }
         opening = true; exo.pause(); exo.clearMediaItems(); opening = false
         if (id != bookId) sleepTimer.reset()
@@ -322,8 +362,65 @@ class PlaybackService : MediaSessionService() {
             fragments = library.fragments(doc, paragraph++); fragmentIndex = 0
         }
     }
+    private fun startPreview(text: String) {
+        if (!previewing) {
+            previewReturnBook = bookId
+            previewReturnOffset = currentPosition()?.sourceOffset ?: initialSource
+            persist()
+        }
+        generation++; val current = generation
+        job?.cancel(); ru.cancel(); systemRu?.cancel(); en.cancel()
+        opening = true; exo.pause(); exo.clearMediaItems(); opening = false
+        previewing = true; pausedAt = null; error = null
+        exo.setPlaybackParameters(PlaybackParameters(exo.playbackParameters.speed, ruVoicePrefs.pitch))
+        updateVolume()
+        previewDir.listFiles().orEmpty().forEach { it.delete() }
+        if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+        job = scope.launch {
+            val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FB2Player:preview")
+            wake.acquire(120000)
+            try {
+                val previewFragments = withContext(dispatcher) { TextPreparation().prepare(text, 0) }
+                if (previewFragments.isEmpty()) return@launch
+                for ((i, fragment) in previewFragments.withIndex()) {
+                    val engine: AudioSynthesizer = if (fragment.language == SpeechLanguage.RU) systemRu ?: ru else en
+                    val target = File(previewDir, "p-$current-$i.wav")
+                    withContext(dispatcher) { engine.synthesize(fragment, target) }
+                    ensureActive()
+                    if (current != generation || !previewing) return@launch
+                    exo.addMediaItem(
+                        MediaItem.Builder()
+                            .setMediaId("preview-$current-$i")
+                            .setUri(target.toURI().toString())
+                            .setMediaMetadata(MediaMetadata.Builder().setTitle("Прослушивание").setSubtitle(fragment.language.name).build())
+                            .build()
+                    )
+                    if (i == 0) {
+                        exo.prepare()
+                        exo.play()
+                    } else if (exo.playbackState == Player.STATE_ENDED) {
+                        exo.prepare()
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (current == generation) fail(e.message ?: "Ошибка предпрослушивания") }
+            finally { if (wake.isHeld) wake.release() }
+        }
+    }
+    private fun exitPreview(restoreBook: Boolean) {
+        if (!previewing) return
+        generation++
+        job?.cancel(); ru.cancel(); systemRu?.cancel(); en.cancel()
+        opening = true; exo.pause(); exo.clearMediaItems(); opening = false
+        audioManager.abandonAudioFocusRequest(focus)
+        previewing = false
+        previewDir.listFiles().orEmpty().forEach { it.delete() }
+        val b = previewReturnBook; val o = previewReturnOffset
+        previewReturnBook = null
+        if (restoreBook && b != null) openBook(b, o, true, false, false)
+    }
     private fun fill() {
-        if (job?.isActive == true || document == null || error != null) return
+        if (previewing || job?.isActive == true || document == null || error != null) return
         val current = generation
         job = scope.launch {
             val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FB2Player:synthesis")
@@ -390,6 +487,7 @@ class PlaybackService : MediaSessionService() {
         pausedAt = null; exo.play(); fill()
     }
     private fun accountSound(now: Long, sounding: Boolean) {
+        if (previewing) { lastTick = now; wasSounding = false; return }
         val elapsed = if (wasSounding) (now - lastTick).coerceAtLeast(0) else 0L
         soundingTimeMs += elapsed
         lastTick = now; wasSounding = sounding
@@ -414,7 +512,7 @@ class PlaybackService : MediaSessionService() {
         return ReadingPosition(id, doc.paragraphAt(source).chapterId, source)
     }
     private fun persist() {
-        if (opening || pruning) return
+        if (opening || pruning || previewing) return
         val position = currentPosition() ?: return
         val clip = queue.getOrNull(exo.currentMediaItemIndex)
         if (!initialSeek && clip != null) prefs.edit().putString("book", position.bookId)

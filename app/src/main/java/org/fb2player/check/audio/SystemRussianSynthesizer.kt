@@ -9,6 +9,7 @@ import org.fb2player.check.settings.RuVoicePrefs
 import org.fb2player.check.settings.RuVoiceRuntime
 import org.fb2player.library.SpeechFragment
 import org.fb2player.library.SpeechLanguage
+import ru.kost.ruvoice.RussianEngine
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -19,7 +20,8 @@ import kotlin.coroutines.resumeWithException
 class SystemRussianSynthesizer(
     context: Context,
     val selection: SystemRussianVoice,
-    private val ruVoicePrefs: RuVoicePrefs? = null
+    private val ruVoicePrefs: RuVoicePrefs? = null,
+    private val accentEngine: (() -> RussianEngine)? = null
 ) : AudioSynthesizer {
     private val connection = SystemTtsConnection(context, selection.engine)
     private val tts get() = connection.tts
@@ -53,12 +55,15 @@ class SystemRussianSynthesizer(
         selectedIdentity()
         currentCoroutineContext().ensureActive()
         val textToSpeak = if (ruVoicePrefs != null) {
+            val full = ruVoicePrefs.externalTtsFullPipeline
             RuVoiceRuntime.prepareForExternal(
                 fragment.text,
                 ruVoicePrefs.rules(),
                 ruVoicePrefs.replacements(),
                 ruVoicePrefs.userDict(),
-                convertStress = true
+                convertStress = true,
+                engine = if (full) accentEngine?.invoke() else null,
+                fullPipeline = full
             )
         } else fragment.text
         withTimeout(60000) {

@@ -37,7 +37,9 @@ fun SystemTab(
     onLicenses: () -> Unit,
     selectedRuLabel: String = "Kseniya",
     selectedEnLabel: String = "Авто",
-    selectedDeLabel: String = "Не выбран"
+    selectedDeLabel: String = "Не выбран",
+    externalTtsFullPipeline: Boolean = true,
+    onExternalTtsFullPipelineChange: (Boolean) -> Unit = {}
 ) {
     val spValue = (21 + fontOffset).coerceIn(12, 40)
     Column(
@@ -66,6 +68,39 @@ fun SystemTab(
         VoiceRow("Google TTS: английский", selectedEnLabel, onVoiceEn)
         VoiceRow("Google TTS: немецкий", selectedDeLabel, onVoiceDe)
         SettingsButton("Скачать TTS голос", onDownloadVoice, Modifier.fillMaxWidth())
+        Surface(
+            color = SettingsPalette.Panel,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SettingsPalette.Divider)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Полная обработка для внешнего TTS",
+                        color = SettingsPalette.Cream,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "Передавать все ударения, нормализацию чисел/единиц и правила",
+                        color = SettingsPalette.Muted,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = externalTtsFullPipeline,
+                    onCheckedChange = onExternalTtsFullPipelineChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = SettingsPalette.Night,
+                        checkedTrackColor = SettingsPalette.Amber
+                    )
+                )
+            }
+        }
 
         SectionLabel("Размер текста")
         Surface(

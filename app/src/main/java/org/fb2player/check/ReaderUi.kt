@@ -42,6 +42,7 @@ fun ReaderUi(
     minutes: Int, remaining: Long, playing: Boolean, prepared: Boolean, connected: Boolean,
     busy: Boolean, speed: Float, sheet: String?, places: List<SavedPlace>, message: String?, english: Boolean,
     onOpen: (String?) -> Unit, onBook: (String) -> Unit, onLibrary: () -> Unit, onPlay: () -> Unit,
+    onRemoveBook: (String) -> Unit = {},
     onNavigate: (String, Int, Int) -> Unit, onSheet: (String) -> Unit, onDismiss: () -> Unit,
     onTimer: (Int) -> Unit, onSpeed: (Float) -> Unit, onBookmark: (String) -> Unit,
     onPlace: (SavedPlace) -> Unit, onDelete: (SavedPlace) -> Unit, onInstall: () -> Unit,
@@ -77,25 +78,52 @@ fun ReaderUi(
                         item { Text("Недавние", Modifier.padding(top = 16.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold) }
                         if (entries.isEmpty()) item { Text("Откройте первую книгу. Она останется здесь вместе с сохранённым местом.", color = Muted, fontSize = 18.sp) }
                         items(entries, key = { it.id }) { entry ->
-                            Surface(onClick = { onBook(entry.id) }, shape = RoundedCornerShape(16.dp), color = Panel) {
-                                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(ReaderSymbols.Book, null, Modifier.size(44.dp), tint = Muted)
-                                    Column(Modifier.padding(start = 16.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(entry.metadata.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                                        Text(entry.metadata.authors.joinToString(), color = Muted, fontSize = 17.sp)
-                                        val fileName = entry.sourceName.substringAfterLast('/').substringAfterLast('\\').trim()
-                                        if (fileName.isNotEmpty()) {
-                                            Text(fileName, color = Muted, fontSize = 14.sp, maxLines = 1,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                        onRemoveBook(entry.id)
+                                        true
+                                    } else false
+                                }
+                            )
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = true,
+                                backgroundContent = {
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .background(Color(0xFF7A2622), RoundedCornerShape(16.dp))
+                                            .padding(horizontal = 24.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Удалить", color = Cream, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                            Icon(Icons.Default.Delete, "Удалить книгу", tint = Cream)
                                         }
-                                        val length = lengths[entry.id] ?: 0
-                                        if (length > 0) {
-                                            val progress = (entry.position.sourceOffset.toFloat() / length).coerceIn(0f, 1f)
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                LinearProgressIndicator(progress = { progress }, modifier = Modifier.weight(1f).height(7.dp), color = Amber, trackColor = Color(0xFF50473F))
-                                                Text("${(progress * 100).toInt()} %", fontSize = 16.sp)
+                                    }
+                                }
+                            ) {
+                                Surface(onClick = { onBook(entry.id) }, shape = RoundedCornerShape(16.dp), color = Panel) {
+                                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(ReaderSymbols.Book, null, Modifier.size(44.dp), tint = Muted)
+                                        Column(Modifier.padding(start = 16.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(entry.metadata.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                                            Text(entry.metadata.authors.joinToString(), color = Muted, fontSize = 17.sp)
+                                            val fileName = entry.sourceName.substringAfterLast('/').substringAfterLast('\\').trim()
+                                            if (fileName.isNotEmpty()) {
+                                                Text(fileName, color = Muted, fontSize = 14.sp, maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                             }
-                                        } else Text(if (entry.position.sourceOffset == 0) "Начало книги" else "Сохранённое место", color = Muted, fontSize = 14.sp)
+                                            val length = lengths[entry.id] ?: 0
+                                            if (length > 0) {
+                                                val progress = (entry.position.sourceOffset.toFloat() / length).coerceIn(0f, 1f)
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.weight(1f).height(7.dp), color = Amber, trackColor = Color(0xFF50473F))
+                                                    Text("${(progress * 100).toInt()} %", fontSize = 16.sp)
+                                                }
+                                            } else Text(if (entry.position.sourceOffset == 0) "Начало книги" else "Сохранённое место", color = Muted, fontSize = 14.sp)
+                                        }
                                     }
                                 }
                             }

@@ -118,6 +118,7 @@ class RussianSynthesizer(
         private set
     override val identity get() = "${voice.key}-v5_6_ru-24000-prep2-empty1-letters1${ruVoicePrefs?.let { "-s${it.settingsStamp()}" }.orEmpty()}"
     private val engine = RussianEngine(context.applicationContext)
+    internal val russianEngine: RussianEngine get() = engine
     @Volatile private var generation = 0
     override suspend fun synthesize(fragment: SpeechFragment, target: File) {
         require(fragment.language == SpeechLanguage.RU)

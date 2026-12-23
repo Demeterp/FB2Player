@@ -176,3 +176,9 @@ the shared queue and its source mapping; letters/numbers use normal synthesis.
 RU identity is now `kseniya-v5_6_ru-24000-prep2-empty1`, invalidating derived WAV
 and exact audio cursors without deleting caches or changing source positions.
 Library preparation version/storage schemas remain unchanged.
+
+Single Russian letters update: `RussianEngine` enables RuVoice's `class_letter`
+rule and runs `SingleRussianLetters.expand(text)` before `Layers.RU.prepare`,
+mapping standalone Russian consonants to Silero-tuned letter names (`Abbrev.cyrLetterNames`)
+without rewriting ordinary prepositions (`в`, `к`, `с`) in prose.
+`RussianSynthesizer.identity` is now `${voice.key}-v5_6_ru-24000-prep2-empty1-letters1`.
