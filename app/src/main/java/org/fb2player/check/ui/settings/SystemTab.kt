@@ -34,6 +34,7 @@ fun SystemTab(
     onVoiceEn: () -> Unit,
     onVoiceDe: () -> Unit,
     onDownloadVoice: () -> Unit,
+    onSystemTtsSettings: () -> Unit = {},
     onLicenses: () -> Unit,
     selectedRuLabel: String = "Kseniya",
     selectedEnLabel: String = "Авто",
@@ -65,9 +66,10 @@ fun SystemTab(
 
         SectionLabel("Голоса")
         VoiceRow("Русский голос", selectedRuLabel, onVoiceRu)
-        VoiceRow("Google TTS: английский", selectedEnLabel, onVoiceEn)
-        VoiceRow("Google TTS: немецкий", selectedDeLabel, onVoiceDe)
+        VoiceRow("Английский TTS", selectedEnLabel, onVoiceEn)
+        VoiceRow("Немецкий TTS", selectedDeLabel, onVoiceDe)
         SettingsButton("Скачать TTS голос", onDownloadVoice, Modifier.fillMaxWidth())
+        SettingsButton("Настройки системного TTS", onSystemTtsSettings, Modifier.fillMaxWidth())
         Surface(
             color = SettingsPalette.Panel,
             shape = RoundedCornerShape(14.dp),
@@ -86,7 +88,7 @@ fun SystemTab(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        "Передавать все ударения, нормализацию чисел/единиц и правила",
+                        "Передавать все ударения, нормализацию и правила",
                         color = SettingsPalette.Muted,
                         fontSize = 12.sp
                     )
@@ -161,11 +163,6 @@ fun SystemTab(
                     color = SettingsPalette.Cream,
                     fontSize = spValue.sp,
                     lineHeight = (spValue * 1.25f).sp
-                )
-                Text(
-                    "Диапазон 12–40 sp. Изменение не сдвигает позицию чтения.",
-                    color = SettingsPalette.Muted,
-                    fontSize = 12.sp
                 )
             }
         }

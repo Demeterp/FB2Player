@@ -30,6 +30,8 @@ fun PausesTab(
     var pauseDash by remember { mutableIntStateOf(prefs.dashPauseMs) }
     var pitch by remember { mutableFloatStateOf(prefs.pitch) }
     var volume by remember { mutableFloatStateOf(prefs.volume) }
+    var shakeKeepAwake by remember { mutableStateOf(prefs.shakeKeepAwake) }
+    var shakeThreshold by remember { mutableFloatStateOf(prefs.shakeThreshold) }
     var previewText by remember { mutableStateOf(prefs.previewText) }
 
     Column(
@@ -94,6 +96,59 @@ fun PausesTab(
                     color = SettingsPalette.Muted,
                     fontSize = 12.sp
                 )
+            }
+        }
+
+        Text(
+            "ТАЙМЕР СНА",
+            color = SettingsPalette.Amber,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(color = SettingsPalette.Panel, shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Потряхивание не дает спать",
+                            color = SettingsPalette.Cream,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "За 4 мин до сна слушает акселерометр: движение сбрасывает таймер с мелодичным колокольчиком",
+                            color = SettingsPalette.Muted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = shakeKeepAwake,
+                        onCheckedChange = {
+                            shakeKeepAwake = it
+                            prefs.shakeKeepAwake = it
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsPalette.Night,
+                            checkedTrackColor = SettingsPalette.Amber
+                        )
+                    )
+                }
+                if (shakeKeepAwake) {
+                    FloatSlider("", shakeThreshold, 1.0f..6.0f, "%.1f м/с²") {
+                        shakeThreshold = it
+                        prefs.shakeThreshold = it
+                    }
+                    Text(
+                        "Меньше — чувствительнее. По умолчанию 2,5 м/с².",
+                        color = SettingsPalette.Muted,
+                        fontSize = 10.sp
+                    )
+                }
             }
         }
 

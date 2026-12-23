@@ -3,6 +3,10 @@ package org.fb2player.check.audio
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -25,6 +29,8 @@ import org.fb2player.library.*
 import ru.kost.ruvoice.RussianVoice
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -40,6 +46,8 @@ class PlaybackService : MediaSessionService() {
         const val PREVIEW_STOP = "org.fb2player.PREVIEW_STOP"
         const val STATUS = "org.fb2player.STATUS"
         const val ERROR = "org.fb2player.ERROR"
+        const val SHAKE_WINDOW_MS = 4 * 60_000L
+        const val SHAKE_COOLDOWN_MS = 2_500L
     }
     private val library get() = (application as CheckApplication).library
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -83,6 +91,10 @@ class PlaybackService : MediaSessionService() {
             key == "system_dicts_at" || key == "names_dict_made"
         ) return@OnSharedPreferenceChangeListener
         handler.post {
+            if (key == "shake_keep_awake" || key == "shake_threshold") {
+                updateShakeSensor()
+                return@post
+            }
             if (key == "pitch") {
                 val speed = exo.playbackParameters.speed
                 exo.setPlaybackParameters(PlaybackParameters(speed, ruVoicePrefs.pitch))
@@ -109,6 +121,49 @@ class PlaybackService : MediaSessionService() {
     private lateinit var sleepTimer: SleepTimer
     private var expiring = false
     private var ducked = false
+    private var sensorManager: SensorManager? = null
+    private var accelerometer: Sensor? = null
+    private var shakeRegistered = false
+    private var lastShakeAt = 0L
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!ruVoicePrefs.shakeKeepAwake || sleepTimer.expired || sleepTimer.remainingMs > SHAKE_WINDOW_MS) {
+                updateShakeSensor()
+                return
+            }
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
+            val magnitude = sqrt(x * x + y * y + z * z)
+            val deviation = abs(magnitude - SensorManager.GRAVITY_EARTH)
+            if (deviation >= ruVoicePrefs.shakeThreshold) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastShakeAt >= SHAKE_COOLDOWN_MS) {
+                    lastShakeAt = now
+                    BellChime.play()
+                    sleepTimer.reset()
+                    updateVolume()
+                    updateShakeSensor()
+                }
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    private fun updateShakeSensor() {
+        val shouldListen = ruVoicePrefs.shakeKeepAwake &&
+            !previewing &&
+            !sleepTimer.expired &&
+            sleepTimer.remainingMs in 1..SHAKE_WINDOW_MS &&
+            ::exo.isInitialized && exo.isPlaying
+        val sm = sensorManager ?: return
+        val accel = accelerometer ?: return
+        if (shouldListen && !shakeRegistered) {
+            shakeRegistered = sm.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_NORMAL)
+        } else if (!shouldListen && shakeRegistered) {
+            sm.unregisterListener(shakeListener)
+            shakeRegistered = false
+        }
+    }
     private fun updateVolume() { exo.volume = sleepTimer.gain * if (ducked) .5f else 1f }
     private var lastTick = 0L
     private var wasSounding = false
@@ -135,6 +190,8 @@ class PlaybackService : MediaSessionService() {
         systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) { ru.russianEngine } }
         en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null), ruVoicePrefs = ruVoicePrefs)
         cache = AudioCache(File(cacheDir, "speech"))
+        sensorManager = getSystemService(SensorManager::class.java)
+        accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         audioManager = getSystemService(AudioManager::class.java)
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -493,6 +550,7 @@ class PlaybackService : MediaSessionService() {
         lastTick = now; wasSounding = sounding
         val expiredNow = sleepTimer.consume(elapsed)
         updateVolume()
+        updateShakeSensor()
         if (expiredNow && !expiring) {
             expiring = true
             pauseReading()
@@ -529,6 +587,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         generation++; persist(); ru.cancel(); systemRu?.cancel(); en.cancel(); job?.cancel()
         handler.removeCallbacks(ticker); audioManager.abandonAudioFocusRequest(focus)
+        if (shakeRegistered) { sensorManager?.unregisterListener(shakeListener); shakeRegistered = false }
         ruVoicePrefs.prefs.unregisterOnSharedPreferenceChangeListener(ruVoiceListener)
         session.release(); exo.release()
         // Native forward is non-interruptible. Destroy models on the same worker after it returns.

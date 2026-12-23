@@ -246,6 +246,13 @@ class MainActivity : ComponentActivity() {
                             onVoiceEn = { showSheet("voice.en") },
                             onVoiceDe = { showSheet("voice.de") },
                             onDownloadVoice = { installEnglish() },
+                            onSystemTtsSettings = {
+                                try {
+                                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                                } catch (_: Exception) {
+                                    message = "Не удалось открыть системные настройки синтеза речи"
+                                }
+                            },
                             onLicenses = { showSheet("licenses") },
                             selectedRuLabel = ruLabel,
                             selectedEnLabel = enLabel,

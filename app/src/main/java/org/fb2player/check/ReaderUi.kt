@@ -245,7 +245,7 @@ fun ReaderUi(
                         }
                         "voice.en", "voice.de" -> {
                             val language = sheet.substringAfter('.')
-                            SheetTitle(if (language == "en") "Google TTS · английский" else "Google TTS · немецкий")
+                            SheetTitle(if (language == "en") "Английский · TTS" else "Немецкий · TTS")
                             Text("Установленные офлайн-голоса", color = Muted)
                             if (voiceLoading) CircularProgressIndicator()
                             else {

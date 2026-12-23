@@ -27,6 +27,14 @@ class RuVoicePrefs(private val context: Context) {
         get() = prefs.getInt("pause_dash", 150)
         set(v) = prefs.edit().putInt("pause_dash", v.coerceIn(0, 1500)).apply()
 
+    // Потряхивание не дает спать (акселерометр за 4 минуты до истечения таймера сна)
+    var shakeKeepAwake: Boolean
+        get() = prefs.getBoolean("shake_keep_awake", false)
+        set(v) = prefs.edit().putBoolean("shake_keep_awake", v).apply()
+    var shakeThreshold: Float
+        get() = prefs.getFloat("shake_threshold", 2.5f).coerceIn(1.0f, 6.0f)
+        set(v) = prefs.edit().putFloat("shake_threshold", v.coerceIn(1.0f, 6.0f)).apply()
+
     // Высота и громкость голоса (по согласованию включены).
     var pitch: Float
         get() = prefs.getFloat("pitch", 1f)
