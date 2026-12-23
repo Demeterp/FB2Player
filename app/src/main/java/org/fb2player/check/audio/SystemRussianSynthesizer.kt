@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.*
+import org.fb2player.check.settings.RuVoicePrefs
+import org.fb2player.check.settings.RuVoiceRuntime
 import org.fb2player.library.SpeechFragment
 import org.fb2player.library.SpeechLanguage
 import java.io.File
@@ -14,10 +16,14 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Synthesizes Russian through the selected installed engine, never speaks directly. */
-class SystemRussianSynthesizer(context: Context, val selection: SystemRussianVoice) : AudioSynthesizer {
+class SystemRussianSynthesizer(
+    context: Context,
+    val selection: SystemRussianVoice,
+    private val ruVoicePrefs: RuVoicePrefs? = null
+) : AudioSynthesizer {
     private val connection = SystemTtsConnection(context, selection.engine)
     private val tts get() = connection.tts
-    override val identity = "android-ru:${selection.engine}:${selection.name}"
+    override val identity get() = "android-ru:${selection.engine}:${selection.name}${ruVoicePrefs?.let { "-s${it.settingsStamp()}" }.orEmpty()}"
     private val requests = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
     private var selected = false
     init {
@@ -46,12 +52,21 @@ class SystemRussianSynthesizer(context: Context, val selection: SystemRussianVoi
         require(fragment.language == SpeechLanguage.RU)
         selectedIdentity()
         currentCoroutineContext().ensureActive()
+        val textToSpeak = if (ruVoicePrefs != null) {
+            RuVoiceRuntime.prepareForExternal(
+                fragment.text,
+                ruVoicePrefs.rules(),
+                ruVoicePrefs.replacements(),
+                ruVoicePrefs.userDict(),
+                convertStress = true
+            )
+        } else fragment.text
         withTimeout(60000) {
             suspendCancellableCoroutine<Unit> { continuation ->
                 val id = UUID.randomUUID().toString()
                 requests[id] = continuation
                 continuation.invokeOnCancellation { requests.remove(id); tts.stop() }
-                if (continuation.isActive && tts.synthesizeToFile(fragment.text, Bundle(), target, id) != TextToSpeech.SUCCESS) {
+                if (continuation.isActive && tts.synthesizeToFile(textToSpeak.ifBlank { " " }, Bundle(), target, id) != TextToSpeech.SUCCESS) {
                     requests.remove(id)
                     if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Русский TTS отклонил synthesizeToFile"))
                 }

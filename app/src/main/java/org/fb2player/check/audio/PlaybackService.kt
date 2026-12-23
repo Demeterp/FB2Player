@@ -2,6 +2,7 @@ package org.fb2player.check.audio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -19,6 +20,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.*
 import org.fb2player.check.CheckApplication
 import org.fb2player.check.MainActivity
+import org.fb2player.check.settings.RuVoicePrefs
 import org.fb2player.library.*
 import ru.kost.ruvoice.RussianVoice
 import java.io.File
@@ -32,6 +34,7 @@ class PlaybackService : MediaSessionService() {
         const val BOOKMARK = "org.fb2player.BOOKMARK"
         const val TIMER = "org.fb2player.TIMER"
         const val VOICE = "org.fb2player.VOICE"
+        const val RELOAD_SETTINGS = "org.fb2player.RELOAD_SETTINGS"
         const val STATUS = "org.fb2player.STATUS"
         const val ERROR = "org.fb2player.ERROR"
     }
@@ -63,6 +66,35 @@ class PlaybackService : MediaSessionService() {
     private var error: String? = null
     private val queue = mutableListOf<Clip>()
     private val prefs by lazy { getSharedPreferences("playback", MODE_PRIVATE) }
+    private lateinit var ruVoicePrefs: RuVoicePrefs
+    private var lastSettingsStamp = ""
+    private val ruVoiceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key.startsWith("dict_cur_") || key.startsWith("dict_scope_") ||
+            key == "audit_sort_alpha" || key == "audit_replace" ||
+            key == "replace_stress_open" || key == "replace_sample_open" ||
+            key == "preview_text" || key == "dict_preview_text" ||
+            key == "system_dicts_at" || key == "names_dict_made"
+        ) return@OnSharedPreferenceChangeListener
+        handler.post {
+            if (key == "pitch") {
+                val speed = exo.playbackParameters.speed
+                exo.setPlaybackParameters(PlaybackParameters(speed, ruVoicePrefs.pitch))
+                return@post
+            }
+            val newStamp = ruVoicePrefs.settingsStamp()
+            if (newStamp != lastSettingsStamp) {
+                lastSettingsStamp = newStamp
+                invalidateForSettings()
+            }
+        }
+    }
+    private fun invalidateForSettings() {
+        val id = bookId ?: return
+        val at = currentPosition()?.sourceOffset ?: initialSource
+        val playing = exo.playWhenReady
+        // Soft invalidation from current position without recording a history entry.
+        openBook(id, at, true, playing, false)
+    }
     private data class Clip(val fragment: SpeechFragment, val file: File, val duration: Long, val key: String)
     /** Step 5 can consume this monotonic counter; buffering and pauses never count. */
     var soundingTimeMs = 0L; private set
@@ -85,11 +117,15 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         sleepTimer = SleepTimer(prefs.getInt("timerMinutes", 15).takeIf { it in SleepTimer.choices } ?: 15)
+        ruVoicePrefs = RuVoicePrefs(this)
+        scope.launch(dispatcher) { ruVoicePrefs.ensureSystemDicts() }
+        lastSettingsStamp = ruVoicePrefs.settingsStamp()
+        ruVoicePrefs.prefs.registerOnSharedPreferenceChangeListener(ruVoiceListener)
         val savedRussian = prefs.getString("voice.ru", null)
         russianSelection = savedRussian?.takeIf { RussianVoice.find(it) != null || SystemRussianVoice.parse(it) != null } ?: RussianVoice.KSENIYA.key
-        ru = RussianSynthesizer(this, RussianVoice.saved(russianSelection))
-        systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it) }
-        en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null))
+        ru = RussianSynthesizer(this, RussianVoice.saved(russianSelection), ruVoicePrefs)
+        systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) }
+        en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null), ruVoicePrefs = ruVoicePrefs)
         cache = AudioCache(File(cacheDir, "speech"))
         audioManager = getSystemService(AudioManager::class.java)
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -107,7 +143,7 @@ class PlaybackService : MediaSessionService() {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false)
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_LOCAL)
-            setPlaybackSpeed(PlaybackRules.speed(prefs.getInt("speed", 10).coerceIn(5, 20)))
+            setPlaybackParameters(PlaybackParameters(PlaybackRules.speed(prefs.getInt("speed", 10).coerceIn(5, 20)), ruVoicePrefs.pitch))
             addListener(object : Player.Listener {
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!playWhenReady && !opening) {
@@ -132,7 +168,7 @@ class PlaybackService : MediaSessionService() {
             override fun play() = resumeReading()
             override fun pause() = pauseReading()
             override fun setPlayWhenReady(playWhenReady: Boolean) { if (playWhenReady) resumeReading() else pauseReading() }
-            override fun setPlaybackSpeed(speed: Float) { exo.setPlaybackSpeed(PlaybackRules.speed((speed * 10).toInt().coerceIn(5,20))) }
+            override fun setPlaybackSpeed(speed: Float) { exo.setPlaybackParameters(PlaybackParameters(PlaybackRules.speed((speed * 10).toInt().coerceIn(5,20)), ruVoicePrefs.pitch)) }
             override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = setPlaybackSpeed(playbackParameters.speed)
         }
         session = MediaSession.Builder(this, controlled)
@@ -141,10 +177,16 @@ class PlaybackService : MediaSessionService() {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                     if (controller.uid != applicationInfo.uid) return MediaSession.ConnectionResult.reject()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand(OPEN, Bundle.EMPTY)).add(SessionCommand(NAVIGATE, Bundle.EMPTY)).add(SessionCommand(BOOKMARK, Bundle.EMPTY)).add(SessionCommand(STATUS, Bundle.EMPTY)).add(SessionCommand(TIMER, Bundle.EMPTY)).add(SessionCommand(VOICE, Bundle.EMPTY)).build()).build()
+                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand(OPEN, Bundle.EMPTY)).add(SessionCommand(NAVIGATE, Bundle.EMPTY)).add(SessionCommand(BOOKMARK, Bundle.EMPTY)).add(SessionCommand(STATUS, Bundle.EMPTY)).add(SessionCommand(TIMER, Bundle.EMPTY)).add(SessionCommand(VOICE, Bundle.EMPTY)).add(SessionCommand(RELOAD_SETTINGS, Bundle.EMPTY)).build()).build()
                 }
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
                     when (command.customAction) {
+                        RELOAD_SETTINGS -> {
+                            lastSettingsStamp = ruVoicePrefs.settingsStamp()
+                            exo.setPlaybackParameters(PlaybackParameters(exo.playbackParameters.speed, ruVoicePrefs.pitch))
+                            invalidateForSettings()
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                         VOICE -> {
                             val language = args.getString("language")
                             if (language == "ru") {
@@ -160,7 +202,7 @@ class PlaybackService : MediaSessionService() {
                                     if (id != null) openBook(id, at, true, playing, false)
                                     systemRu?.close()
                                     russianSelection = key
-                                    systemRu = external?.let { SystemRussianSynthesizer(this@PlaybackService, it) }
+                                    systemRu = external?.let { SystemRussianSynthesizer(this@PlaybackService, it, ruVoicePrefs) }
                                     if (embedded != null) ru.selectVoice(embedded)
                                 }
                                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -178,7 +220,7 @@ class PlaybackService : MediaSessionService() {
                                     // Voice selection is not a navigation/history entry.
                                     if (id != null) openBook(id, at, true, playing, false)
                                     en.close()
-                                    en = EnglishSynthesizer(this@PlaybackService, selectedName = name)
+                                    en = EnglishSynthesizer(this@PlaybackService, selectedName = name, ruVoicePrefs = ruVoicePrefs)
                                 }
                             }
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -242,9 +284,9 @@ class PlaybackService : MediaSessionService() {
         // A TTS object initialized when no engines existed cannot reconnect after installation.
         // Retrying the book after an error must create a fresh connection, not reuse failed ready.
         if (error != null) {
-            en.close(); en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null))
+            en.close(); en = EnglishSynthesizer(this, selectedName = prefs.getString("voice.en", null), ruVoicePrefs = ruVoicePrefs)
             systemRu?.close()
-            systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it) }
+            systemRu = SystemRussianVoice.parse(russianSelection)?.let { SystemRussianSynthesizer(this, it, ruVoicePrefs) }
         }
         opening = true; exo.pause(); exo.clearMediaItems(); opening = false
         if (id != bookId) sleepTimer.reset()
@@ -294,7 +336,8 @@ class PlaybackService : MediaSessionService() {
                     val pins = queue.map { it.file }.toSet()
                     val clip = withContext(dispatcher) {
                         val engineId = engine.selectedIdentity()
-                        val key = cache.key("$bookId|${fragment.preparationVersion}|${fragment.mappings.first().source.start}|${fragment.mappings.last().source.endExclusive}|$engineId|${fragment.text}")
+                        val settingsStamp = ruVoicePrefs.settingsStamp()
+                        val key = cache.key("$bookId|${fragment.preparationVersion}|${fragment.mappings.first().source.start}|${fragment.mappings.last().source.endExclusive}|$engineId|$settingsStamp|${fragment.text}")
                         val file = cache.get(key) ?: run {
                             val temp = File.createTempFile("synth-", ".tmp", cache.directory)
                             try { engine.synthesize(fragment, temp); ensureActive(); cache.commit(temp, key, pins) }
@@ -388,6 +431,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         generation++; persist(); ru.cancel(); systemRu?.cancel(); en.cancel(); job?.cancel()
         handler.removeCallbacks(ticker); audioManager.abandonAudioFocusRequest(focus)
+        ruVoicePrefs.prefs.unregisterOnSharedPreferenceChangeListener(ruVoiceListener)
         session.release(); exo.release()
         // Native forward is non-interruptible. Destroy models on the same worker after it returns.
         scope.cancel()

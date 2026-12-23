@@ -49,18 +49,50 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
     }
     // TextPreparation already owns dictionary, language and Latin letter handling.
     // class_letter stays enabled so "класс С" / "категории В" use Silero letter names.
-    private val rules = Rules().let { initial ->
-        listOf("abbrev", "spell_cyr", "spell_lat", "letter_digit", "latin", "homoglyphs", "ssml", "focus")
-            .fold(initial) { r, key -> r.with(key, false) }
+    private val baseDisabled = listOf("abbrev", "spell_cyr", "spell_lat", "letter_digit", "latin", "homoglyphs", "ssml", "focus")
+    private val defaultRules = Rules().let { initial ->
+        baseDisabled.fold(initial) { r, key -> r.with(key, false) }
     }
-    fun synthesize(text: String, voice: RussianVoice = RussianVoice.KSENIYA, cancelled: () -> Boolean): FloatArray {
+    private fun effectiveRules(customRules: Rules?): Rules {
+        if (customRules == null) return defaultRules
+        return baseDisabled.fold(customRules) { r, key -> r.with(key, false) }
+    }
+    fun knownWordPredicate(userDict: Map<String, String>): (String) -> Boolean {
+        val d = data
+        return { w ->
+            w in d.exceptions || w in d.homodict || w in d.gram || w in userDict || (Normalizer.morph?.tags(w) ?: 0) != 0
+        }
+    }
+    fun synthesize(
+        text: String,
+        voice: RussianVoice = RussianVoice.KSENIYA,
+        customRules: Rules? = null,
+        userDict: Map<String, String> = emptyMap(),
+        replacements: Replacements? = null,
+        volume: Float = 1f,
+        auditCallback: ((raw: String, accented: String, known: (String) -> Boolean) -> Unit)? = null,
+        cancelled: () -> Boolean
+    ): FloatArray {
         fun checkCancelled() { if (cancelled()) throw CancellationException() }
         checkCancelled()
         val d = data
-        val expanded = SingleRussianLetters.expand(text)
+        val rules = effectiveRules(customRules)
+        var workText = text
+        if (rules.on("dehyphen") || rules.on("soft_break")) {
+            val paras = Splitter.paragraphs(workText, rules, Layers.RU)
+            if (paras.isNotEmpty()) workText = paras.joinToString("\n")
+        }
+        if (replacements != null) {
+            workText = replacements.apply(workText)
+        }
+        val expanded = SingleRussianLetters.expand(workText)
         val prepared = Layers.RU.prepare(expanded, d.allowed, rules)
-        val stress = Stress(d, this, rules = rules)
-        val (accented, _) = stress.modelEnd(stress.apply(prepared, text))
+        val stress = Stress(d, this, userDict = userDict, rules = rules)
+        val accentedRaw = stress.apply(prepared, workText)
+        if (auditCallback != null) {
+            runCatching { auditCallback(workText, accentedRaw, knownWordPredicate(userDict)) }
+        }
+        val (accented, _) = stress.modelEnd(accentedRaw)
         val spoken = stress.clusterOnset(stress.stretchShort(accented))
         val seq = d.sequence(stress.forModel(spoken))
         // A punctuation-only RU fragment can normalize to no acoustic symbols.
@@ -72,7 +104,7 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
         }
         val n = seq.size.toLong()
         val ones = FloatArray(seq.size) { 1f }
-        val types = SentenceType.typeIds(prepared, SentenceType.classify(text, Layers.RU.questions(d), rules), seq.size, d)
+        val types = SentenceType.typeIds(prepared, SentenceType.classify(workText, Layers.RU.questions(d), rules), seq.size, d)
         val args = arrayOf(
             IValue.from(Tensor.fromBlob(seq, longArrayOf(1, n))),
             IValue.from(Tensor.fromBlob(longArrayOf(voice.speakerId), longArrayOf(1))), IValue.from(24000L),
@@ -87,6 +119,13 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
         checkCancelled()
         val result = module("ru56/head.ptl").forward(hidden, IValue.from(24000L), IValue.from(0.0), IValue.from(true)).toTensor().dataAsFloatArray
         checkCancelled()
+        if (kotlin.math.abs(volume - 1f) > 0.01f) {
+            val g = volume.coerceIn(0.1f, 3f)
+            for (i in result.indices) {
+                val x = result[i] * g
+                result[i] = if (x > 1f || x < -1f) kotlin.math.tanh(x.toDouble()).toFloat() else x
+            }
+        }
         return result
     }
     override fun accentor(words: List<String>): Pair<Array<FloatArray>, Array<FloatArray>> {
@@ -124,13 +163,67 @@ class RussianEngine(private val context: Context) : StressModels, Closeable {
         return listOf(word, e).any { it in d.homodict || it in d.gram || it in d.phrases }
     }
     /** Splits a paragraph into sentences and returns Stress output for each segment (with '+' before stressed vowels). */
-    fun accentSegments(text: String, accentRules: Rules): List<String> {
+    fun accentSegments(
+        text: String,
+        accentRules: Rules,
+        userDict: Map<String, String> = emptyMap(),
+        replacements: Replacements? = null
+    ): List<String> {
         val d = data
-        val stress = Stress(d, this, rules = accentRules, layer = Layers.RU)
-        return Splitter.sentences(text, accentRules, layer = Layers.RU).map { seg ->
+        var work = text
+        if (accentRules.on("dehyphen") || accentRules.on("soft_break")) {
+            val paras = Splitter.paragraphs(work, accentRules, Layers.RU)
+            if (paras.isNotEmpty()) work = paras.joinToString("\n")
+        }
+        if (replacements != null) work = replacements.apply(work)
+        val stress = Stress(d, this, userDict = userDict, rules = accentRules, layer = Layers.RU)
+        return Splitter.sentences(work, accentRules, layer = Layers.RU).map { seg ->
             val prepared = Layers.RU.prepare(seg, d.allowed, accentRules)
             stress.apply(prepared, seg)
         }
+    }
+    /** Diagnostic trace of text processing for the «Разбор» dialog. */
+    fun analyze(
+        text: String,
+        accentRules: Rules,
+        userDict: Map<String, String> = emptyMap(),
+        replacements: Replacements? = null
+    ): String {
+        ensureStress()
+        val d = data
+        val sb = StringBuilder()
+        sb.append("Исходный текст:\n").append(text).append("\n\n")
+        var work = text
+        if (accentRules.on("dehyphen") || accentRules.on("soft_break")) {
+            val paras = Splitter.paragraphs(work, accentRules, Layers.RU)
+            work = paras.joinToString("\n")
+            sb.append("После переносов:\n").append(work).append("\n\n")
+        }
+        if (replacements != null) {
+            val replaced = replacements.apply(work)
+            if (replaced != work) {
+                work = replaced
+                sb.append("После замен:\n").append(work).append("\n\n")
+            }
+        }
+        val stress = Stress(d, this, userDict = userDict, rules = accentRules, layer = Layers.RU)
+        val segs = Splitter.sentences(work, accentRules, layer = Layers.RU)
+        for ((idx, seg) in segs.withIndex()) {
+            val prepared = Layers.RU.prepare(SingleRussianLetters.expand(seg), d.allowed, accentRules)
+            val trace = mutableListOf<String>()
+            stress.trace = trace
+            val accented = stress.apply(prepared, seg)
+            stress.trace = null
+            val (modelEnd, _) = stress.modelEnd(accented)
+            val spoken = stress.clusterOnset(stress.stretchShort(modelEnd))
+            val forModel = stress.forModel(spoken)
+            sb.append("Фрагмент ${idx + 1}: ").append(seg).append('\n')
+            sb.append("Подготовка: ").append(prepared).append('\n')
+            sb.append("В синтез: ").append(forModel).append('\n')
+            if (trace.isNotEmpty()) sb.append(trace.joinToString("\n")).append('\n')
+            sb.append('\n')
+        }
+        return sb.toString().trim()
     }
     override fun close() { modules.values.forEach { it.destroy() }; modules.clear() }
 }

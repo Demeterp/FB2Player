@@ -1,6 +1,7 @@
 package org.fb2player.check.accent
 
 import android.content.Context
+import org.fb2player.check.settings.RuVoicePrefs
 import ru.kost.ruvoice.RussianEngine
 import ru.kost.ruvoice.text.Marks
 import ru.kost.ruvoice.text.Rules
@@ -288,16 +289,21 @@ object BookAccent {
         options: AccentOptions,
         progress: (Int, Int) -> Boolean
     ): String? {
+        val prefs = RuVoicePrefs(ctx.applicationContext)
+        prefs.ensureSystemDicts()
+        val userDict = prefs.userDict()
+        val replacements = prefs.replacements()
+        val baseRules = prefs.rules()
         val engine = RussianEngine(ctx.applicationContext)
         try {
-            val rules = Rules()
+            val rules = baseRules
                 .with("hard_e", options.hardE)
                 .let { if (options.expandAbbr) it else it.with("spell_cyr", false).with("spell_lat", false) }
             engine.ensureStress()
             val homo: ((String) -> Boolean)? = if (!options.homographsOnly) null else { w -> engine.isHomograph(w) }
             val mode = if (options.plusSign) Mode.PLUS else Mode.ACUTE
             return fb2(source(bytes, title), mode, options.hardE, options.expandAbbr, progress, homo) { p ->
-                engine.accentSegments(p, rules)
+                engine.accentSegments(p, rules, userDict, replacements)
             }
         } finally {
             engine.close()

@@ -14,7 +14,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.session.*
 import com.google.common.util.concurrent.Futures
@@ -22,7 +24,15 @@ import com.google.common.util.concurrent.ListenableFuture
 import org.fb2player.check.accent.AccentOptions
 import org.fb2player.check.accent.BookAccent
 import org.fb2player.check.audio.PlaybackService
+import org.fb2player.check.settings.Dicts
+import org.fb2player.check.settings.NameScanner
+import org.fb2player.check.settings.Profiles
+import org.fb2player.check.settings.RuVoicePrefs
+import org.fb2player.check.ui.settings.SettingsScreen
 import org.fb2player.library.*
+import ru.kost.ruvoice.RussianEngine
+import ru.kost.ruvoice.RussianVoice
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** UI is a controller of the service; it never writes a reading position. */
@@ -56,6 +66,18 @@ class MainActivity : ComponentActivity() {
     private var russianCatalogMessage by mutableStateOf<String?>(null)
     private var selectedVoices by mutableStateOf<Map<String, String?>>(emptyMap())
     private var fontOffset by mutableIntStateOf(0)
+    private var settingsOpen by mutableStateOf(false)
+    private var settingsTab by mutableIntStateOf(0)
+    private var settingsVersion by mutableIntStateOf(0)
+    private val ruVoicePrefs by lazy { RuVoicePrefs(applicationContext) }
+    private val profiles by lazy { Profiles(applicationContext) }
+    private var previewTts: TextToSpeech? = null
+    private var previewTtsReady = false
+    private var exportDictKind: Dicts.Kind? = null
+    private var exportDictName: String? = null
+    private var importDictKind: Dicts.Kind? = null
+    private var scanProgress by mutableStateOf<AccentProgressState?>(null)
+    @Volatile private var scanCancelled = false
     private var accentDialogVisible by mutableStateOf(false)
     private var accentOptions by mutableStateOf(AccentOptions())
     private var accentProgress by mutableStateOf<AccentProgressState?>(null)
@@ -83,6 +105,69 @@ class MainActivity : ComponentActivity() {
             accentOutLauncher.launch("$base (ударения).fb2.zip")
         }
     }
+    private val exportJsonLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        task {
+            val json = ruVoicePrefs.exportJson()
+            contentResolver.openOutputStream(uri, "w")?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                ?: error("Не удалось записать файл")
+            runOnUiThread { if (!isDestroyed) { english = false; message = "Настройки экспортированы" } }
+        }
+    }
+    private val importJsonLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        task {
+            val text = contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+                ?: error("Не удалось открыть файл")
+            ruVoicePrefs.importJson(text)
+            runOnUiThread {
+                if (!isDestroyed) {
+                    settingsVersion++
+                    notifySettingsChanged()
+                    english = false
+                    message = "Настройки импортированы"
+                }
+            }
+        }
+    }
+    private val exportDictLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val kind = exportDictKind; val name = exportDictName
+        exportDictKind = null; exportDictName = null
+        if (uri == null || kind == null || name == null) return@registerForActivityResult
+        task {
+            val text = Dicts.file(filesDir, kind, name).takeIf { it.exists() }?.readText(Charsets.UTF_8).orEmpty()
+            contentResolver.openOutputStream(uri, "w")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: error("Не удалось записать файл")
+            runOnUiThread { if (!isDestroyed) { english = false; message = "Словарь «$name» экспортирован" } }
+        }
+    }
+    private val importDictLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val kind = importDictKind
+        importDictKind = null
+        if (uri == null || kind == null) return@registerForActivityResult
+        task {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Не удалось открыть файл")
+            val body = Dicts.importText(Dicts.decode(bytes), kind)
+            val base = displayName(uri).removeSuffix(".txt").ifBlank { "Импорт" }.take(50)
+            val targetName = Dicts.freeName(filesDir, kind, base)
+            val file = Dicts.file(filesDir, kind, targetName)
+            file.parentFile?.mkdirs()
+            file.writeText(body, Charsets.UTF_8)
+            ruVoicePrefs.setCurrent(kind, targetName)
+            ruVoicePrefs.bumpDictVersion()
+            runOnUiThread {
+                if (!isDestroyed) {
+                    settingsVersion++
+                    notifySettingsChanged()
+                    english = false
+                    message = "Словарь «$targetName» импортирован"
+                }
+            }
+        }
+    }
+    private val scanBookLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runScanBook(uri)
+    }
     private val statusTick = object : Runnable {
         override fun run() { refreshStatus(); handler.postDelayed(this, 500) }
     }
@@ -96,6 +181,7 @@ class MainActivity : ComponentActivity() {
             homographsOnly = preferences.getBoolean("accent_book_homo_only", false)
         )
         accentIn = state?.getString("accent_in")?.let(Uri::parse)
+        task { ruVoicePrefs.ensureSystemDicts() }
         window.statusBarColor = android.graphics.Color.rgb(14, 12, 11)
         window.navigationBarColor = android.graphics.Color.rgb(14, 12, 11)
         setContent {
@@ -132,6 +218,91 @@ class MainActivity : ComponentActivity() {
                     accentInLauncher.launch(arrayOf("*/*"))
                 },
                 onAccentCancel = { accentCancelled = true },
+                onOpenSettings = { tab -> settingsTab = tab; settingsOpen = true },
+                settingsContent = if (settingsOpen) {
+                    {
+                        val ruKey = selectedVoices["ru"] ?: RussianVoice.KSENIYA.key
+                        val ruLabel = RussianVoice.find(ruKey)?.displayName
+                            ?: org.fb2player.check.audio.SystemRussianVoice.parse(ruKey)?.name
+                            ?: ruKey
+                        val enLabel = selectedVoices["en"] ?: "Авто"
+                        val deLabel = selectedVoices["de"] ?: "Не выбран"
+                        SettingsScreen(
+                            initialTab = settingsTab,
+                            onClose = { settingsOpen = false },
+                            prefs = ruVoicePrefs,
+                            profiles = profiles,
+                            bookOpen = selectedId != null,
+                            fontOffset = fontOffset,
+                            onFontChange = { delta ->
+                                fontOffset = (fontOffset + delta).coerceIn(-9, 19)
+                                preferences.edit().putInt("fontOffset", fontOffset).apply()
+                            },
+                            onHome = { selectedId = null; document = null; loadGeneration++; refreshLibrary() },
+                            onAddBookmark = { showSheet("bookmark") },
+                            onBookmarks = { showSheet("places") },
+                            onHistory = { showSheet("history") },
+                            onRetry = { selectedId?.let { command(PlaybackService.OPEN, Bundle().apply { putString("book", it); putInt("offset", offset); putBoolean("force", true) }) } },
+                            onVoiceRu = { showSheet("voice.ru") },
+                            onVoiceEn = { showSheet("voice.en") },
+                            onVoiceDe = { showSheet("voice.de") },
+                            onDownloadVoice = { installEnglish() },
+                            onLicenses = { showSheet("licenses") },
+                            selectedRuLabel = ruLabel,
+                            selectedEnLabel = enLabel,
+                            selectedDeLabel = deLabel,
+                            currentVoiceKey = ruKey,
+                            onPreviewText = { speakPreview(it) },
+                            onAnalyzeText = { runAnalyze(it) },
+                            onExportJson = { exportJsonLauncher.launch("fb2player-ruvoice-settings.json") },
+                            onImportJson = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onImportDict = { kind -> importDictKind = kind; importDictLauncher.launch(arrayOf("text/plain", "*/*")) },
+                            onExportDict = { kind, name ->
+                                exportDictKind = kind
+                                exportDictName = name
+                                exportDictLauncher.launch("$name.txt")
+                            },
+                            onScanBook = { scanBookLauncher.launch(arrayOf("*/*")) },
+                            scanBusy = scanProgress != null,
+                            refreshVersion = settingsVersion,
+                            onSettingsChanged = { notifySettingsChanged() },
+                            onShowMessage = { msg -> english = false; message = msg }
+                        )
+                        scanProgress?.let { sp ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = {},
+                                containerColor = androidx.compose.ui.graphics.Color(0xFF28231F),
+                                title = { androidx.compose.material3.Text("Поиск имён в книге") },
+                                text = {
+                                    androidx.compose.foundation.layout.Column(
+                                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (sp.loading) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                androidx.compose.ui.Modifier.fillMaxWidth(),
+                                                color = androidx.compose.ui.graphics.Color(0xFFFFB342)
+                                            )
+                                            androidx.compose.material3.Text("Загружаются модели ударений…")
+                                        } else {
+                                            val fraction = if (sp.total > 0) (sp.done.toFloat() / sp.total).coerceIn(0f, 1f) else 0f
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { fraction },
+                                                modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
+                                                color = androidx.compose.ui.graphics.Color(0xFFFFB342)
+                                            )
+                                            androidx.compose.material3.Text("${sp.percent} % (${sp.done} из ${sp.total})")
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    androidx.compose.material3.TextButton(onClick = { scanCancelled = true }) {
+                                        androidx.compose.material3.Text("Отмена", color = androidx.compose.ui.graphics.Color(0xFFFFB342))
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else null,
                 onRetry = { selectedId?.let { command(PlaybackService.OPEN, Bundle().apply { putString("book", it); putInt("offset", offset); putBoolean("force", true) }) } })
         }
         refreshLibrary()
@@ -336,7 +507,78 @@ class MainActivity : ComponentActivity() {
             }
         }.start()
     }
-    override fun onDestroy() { handler.removeCallbacks(statusTick); controllerFuture?.let { MediaController.releaseFuture(it) }; worker.execute { pending?.close() }; worker.shutdown(); super.onDestroy() }
+    private fun notifySettingsChanged() {
+        command(PlaybackService.RELOAD_SETTINGS, Bundle.EMPTY)
+    }
+    private fun speakPreview(text: String) {
+        if (text.isBlank()) return
+        val existing = previewTts
+        if (existing != null && previewTtsReady) {
+            existing.setPitch(ruVoicePrefs.pitch)
+            existing.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview")
+            return
+        }
+        existing?.shutdown()
+        previewTtsReady = false
+        previewTts = TextToSpeech(applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                previewTts?.language = Locale("ru", "RU")
+                previewTts?.setPitch(ruVoicePrefs.pitch)
+                previewTtsReady = true
+                previewTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview")
+            } else {
+                runOnUiThread { if (!isDestroyed) { english = false; message = "Системный TTS недоступен для предпрослушивания" } }
+            }
+        }
+    }
+    private fun runAnalyze(text: String) {
+        task {
+            ruVoicePrefs.ensureSystemDicts()
+            val engine = RussianEngine(applicationContext)
+            val trace = try {
+                engine.analyze(text, ruVoicePrefs.rules(), ruVoicePrefs.userDict(), ruVoicePrefs.replacements())
+            } finally {
+                engine.close()
+            }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    english = false
+                    message = trace
+                }
+            }
+        }
+    }
+    private fun runScanBook(uri: Uri) {
+        scanCancelled = false
+        scanProgress = AccentProgressState(loading = true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Thread {
+            val result = try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Не удалось открыть файл")
+                val added = NameScanner.scan(applicationContext, ruVoicePrefs, bytes) { done, total, loading ->
+                    val pct = if (total <= 0) 0 else done * 100 / total
+                    runOnUiThread {
+                        if (!isDestroyed) scanProgress = AccentProgressState(loading = loading, done = done, total = total, percent = pct)
+                    }
+                    !scanCancelled
+                }
+                if (scanCancelled) "Сканирование прервано (найденное сохранено)" else "Новых имён: $added"
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            runOnUiThread {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (!isDestroyed) {
+                    scanProgress = null
+                    settingsVersion++
+                    english = false
+                    message = result
+                }
+            }
+        }.start()
+    }
+    override fun onDestroy() { previewTts?.shutdown(); previewTts = null; handler.removeCallbacks(statusTick); controllerFuture?.let { MediaController.releaseFuture(it) }; worker.execute { pending?.close() }; worker.shutdown(); super.onDestroy() }
     private companion object {
         val bookExtRe = Regex("\\.(fb2\\.zip|fb2|epub|txt|zip)$", RegexOption.IGNORE_CASE)
     }

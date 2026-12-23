@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.*
+import org.fb2player.check.settings.Audit
+import org.fb2player.check.settings.RuVoicePrefs
+import org.fb2player.check.settings.RuVoiceRuntime
 import org.fb2player.library.*
 import ru.kost.ruvoice.RussianEngine
 import ru.kost.ruvoice.RussianVoice
@@ -25,8 +28,13 @@ interface AudioSynthesizer {
 }
 class MissingEnglishVoice : IllegalStateException("Нет установленного английского офлайн-голоса. Установите голос в настройках TTS.")
 
-class EnglishSynthesizer(private val context: Context, private val language: String = "en", private val selectedName: String? = null) : AudioSynthesizer {
-    override val identity = "android-en-offline"
+class EnglishSynthesizer(
+    private val context: Context,
+    private val language: String = "en",
+    private val selectedName: String? = null,
+    private val ruVoicePrefs: RuVoicePrefs? = null
+) : AudioSynthesizer {
+    override val identity get() = "android-en-offline${ruVoicePrefs?.let { "-s${it.settingsStamp()}" }.orEmpty()}"
     private val ready = CompletableDeferred<Unit>()
     private val requests = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
     private var tts = TextToSpeech(context.applicationContext, { status ->
@@ -79,12 +87,17 @@ class EnglishSynthesizer(private val context: Context, private val language: Str
     override suspend fun synthesize(fragment: SpeechFragment, target: File) {
         require(fragment.language == SpeechLanguage.EN)
         selectedIdentity()
+        val textToSpeak = if (ruVoicePrefs != null) {
+            val rules = ruVoicePrefs.rules()
+            val replacements = ruVoicePrefs.replacements()
+            RuVoiceRuntime.prepareForExternal(fragment.text, rules, replacements, userDict = null, convertStress = true)
+        } else fragment.text
         withTimeout(30000) {
             suspendCancellableCoroutine<Unit> { continuation ->
                 val id = UUID.randomUUID().toString()
                 requests[id] = continuation
                 continuation.invokeOnCancellation { requests.remove(id); tts.stop() }
-                if (tts.synthesizeToFile(fragment.text, Bundle(), target, id) != TextToSpeech.SUCCESS) {
+                if (tts.synthesizeToFile(textToSpeak.ifBlank { " " }, Bundle(), target, id) != TextToSpeech.SUCCESS) {
                     requests.remove(id)
                     if (continuation.isActive) continuation.resumeWithException(IllegalStateException("EN synthesizeToFile отклонён"))
                 }
@@ -96,10 +109,14 @@ class EnglishSynthesizer(private val context: Context, private val language: Str
     override fun close() { cancel(); tts.shutdown() }
 }
 
-class RussianSynthesizer(context: Context, initialVoice: RussianVoice = RussianVoice.KSENIYA) : AudioSynthesizer {
+class RussianSynthesizer(
+    context: Context,
+    initialVoice: RussianVoice = RussianVoice.KSENIYA,
+    private val ruVoicePrefs: RuVoicePrefs? = null
+) : AudioSynthesizer {
     @Volatile var voice: RussianVoice = initialVoice
         private set
-    override val identity get() = "${voice.key}-v5_6_ru-24000-prep2-empty1-letters1"
+    override val identity get() = "${voice.key}-v5_6_ru-24000-prep2-empty1-letters1${ruVoicePrefs?.let { "-s${it.settingsStamp()}" }.orEmpty()}"
     private val engine = RussianEngine(context.applicationContext)
     @Volatile private var generation = 0
     override suspend fun synthesize(fragment: SpeechFragment, target: File) {
@@ -107,9 +124,30 @@ class RussianSynthesizer(context: Context, initialVoice: RussianVoice = RussianV
         val current = generation
         val job = currentCoroutineContext()[Job]!!
         val selected = voice
-        val pcm = engine.synthesize(fragment.text, selected) { generation != current || !job.isActive }
+        val rules = ruVoicePrefs?.rules()
+        val userDict = ruVoicePrefs?.userDict().orEmpty()
+        val replacements = ruVoicePrefs?.replacements()
+        val volume = ruVoicePrefs?.volume ?: 1f
+        val audit = if (ruVoicePrefs?.auditNames == true) ruVoicePrefs.audit else null
+        val pcm = engine.synthesize(
+            fragment.text,
+            selected,
+            customRules = rules,
+            userDict = userDict,
+            replacements = replacements,
+            volume = volume,
+            auditCallback = if (audit != null) { raw, accented, known ->
+                audit.names(raw, accented, known)
+                audit.flush()
+            } else null
+        ) { generation != current || !job.isActive }
         job.ensureActive()
-        writeWav(target, pcm, 24000)
+        val sentencePauseMs = ruVoicePrefs?.sentencePauseMs ?: 0
+        val finalPcm = if (sentencePauseMs > 0) {
+            val padSamples = (24000L * sentencePauseMs / 1000L).toInt().coerceAtMost(24000 * 5)
+            FloatArray(pcm.size + padSamples).also { pcm.copyInto(it) }
+        } else pcm
+        writeWav(target, finalPcm, 24000)
     }
     override fun cancel() { generation++ }
     /** Called by the service after invalidating the old queue; no model copy/reload. */

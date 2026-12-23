@@ -57,7 +57,9 @@ fun ReaderUi(
     onAccentDismiss: () -> Unit = {},
     onAccentOptions: (org.fb2player.check.accent.AccentOptions) -> Unit = {},
     onAccentPick: () -> Unit = {},
-    onAccentCancel: () -> Unit = {}
+    onAccentCancel: () -> Unit = {},
+    onOpenSettings: (Int) -> Unit = {},
+    settingsContent: (@Composable () -> Unit)? = null
 ) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Amber, onPrimary = Night, background = Night,
         onBackground = Cream, surface = Panel, onSurface = Cream, secondary = Muted)) {
@@ -68,9 +70,8 @@ fun ReaderUi(
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                         item { Text("Книги", Modifier.padding(vertical = 12.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold) }
                         item { Action("Открыть файл", { onOpen(null) }, Modifier.fillMaxWidth(), primary = true, icon = ReaderSymbols.File, enabled = !busy) }
-                        item { Action("Downloads", { onOpen("Downloads") }, Modifier.fillMaxWidth(), icon = ReaderSymbols.Folder, enabled = !busy) }
-                        item { Action("Downloads / Telegram", { onOpen("Telegram") }, Modifier.fillMaxWidth(), icon = ReaderSymbols.Folder, enabled = !busy) }
                         item { Action("Книга с ударениями", onAccentOpen, Modifier.fillMaxWidth(), icon = ReaderSymbols.Accent, enabled = !busy && accentProgress == null) }
+                        item { Action("Настройки", { onOpenSettings(0) }, Modifier.fillMaxWidth(), icon = Icons.Default.Settings, enabled = !busy) }
                         if (entries.isEmpty()) item { Text("FB2 или ZIP · выберите файл в системном проводнике", color = Muted, fontSize = 14.sp) }
                         if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         item { Text("Недавние", Modifier.padding(top = 16.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold) }
@@ -144,9 +145,9 @@ fun ReaderUi(
                                 Spacer(Modifier.height(8.dp))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     SettingAction("Скорость", String.format(Locale.GERMAN, "%.1f×", speed), ReaderSymbols.Speed, Modifier.weight(1f)) { onSheet("speed") }
-                                    FilledTonalIconButton(onClick = { onSheet("menu") }, modifier = Modifier.width(48.dp).height(72.dp),
+                                    FilledTonalIconButton(onClick = { onOpenSettings(0) }, modifier = Modifier.width(48.dp).height(72.dp),
                                         shape = RoundedCornerShape(12.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Panel, contentColor = Cream)) {
-                                        Icon(Icons.Default.MoreVert, "Меню")
+                                        Icon(Icons.Default.MoreVert, "Настройки")
                                     }
                                     val seconds = (remaining + 999) / 1000
                                     SettingAction("Сон", "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", ReaderSymbols.Moon, Modifier.weight(1f)) { onSheet("timer") }
@@ -158,6 +159,9 @@ fun ReaderUi(
                     }
                 }
             }
+        }
+        if (settingsContent != null) {
+            settingsContent()
         }
         if (sheet != null && sheet != "licenses") {
             ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
