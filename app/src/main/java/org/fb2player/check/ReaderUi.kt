@@ -84,7 +84,8 @@ fun ReaderUi(
                                         onRemoveBook(entry.id)
                                         true
                                     } else false
-                                }
+                                },
+                                positionalThreshold = { distance -> distance * 0.5f }
                             )
                             SwipeToDismissBox(
                                 state = dismissState,

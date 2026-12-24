@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "org.fb2player.check"
     compileSdk = 36
-    defaultConfig { applicationId = "org.fb2player.check"; minSdk = 30; targetSdk = 35; versionCode = 11; versionName = "0.13"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; ndk { abiFilters += providers.gradleProperty("fb2ReleaseAbis").orElse("arm64-v8a,x86_64").get().split(',') } }
+    defaultConfig { applicationId = "org.fb2player.check"; minSdk = 30; targetSdk = 35; versionCode = 12; versionName = "0.14"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; ndk { abiFilters += providers.gradleProperty("fb2ReleaseAbis").orElse("arm64-v8a,x86_64").get().split(',') } }
     buildTypes {
         getByName("release") {
             // Keep PyTorch JNI/reflection and the validated runtime unchanged.
